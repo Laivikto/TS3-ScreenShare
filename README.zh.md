@@ -6,6 +6,10 @@
 
 开着 TS3 聊语音时，想让几位朋友一起看你的屏幕，可以选「服务器转发」。只有一位观众、双方网络能直连时，也可以选「开始共享」。
 
+## 下载和安装
+
+从 [最新版本的 Assets](https://github.com/Laivikto/TS3-ScreenShare/releases/latest) 下载并运行 `TS3-ScreenShare.exe`。需要 Windows 10 或 11 x64、64 位 TeamSpeak 3.6.x（插件 API 26）和 Microsoft Edge WebView2 Runtime。发布页也提供 `.ts3_plugin`、Windows ZIP 和 SHA-256 校验值。详见[安装说明](docs/INSTALL.md)。
+
 ## 画面是怎么传过去的？
 
 插件负责在频道里找到共享者、处理申请和授权。真正的视频由 **WebView2 内的网页**调用 `getDisplayMedia()` 采集。你在系统选择器里选定共享内容，WebRTC 编码并传输连续的视频轨道，观看端解码后用 HTML `<video>` 播放。TS3 语音服务继续处理语音，不承载视频帧。
@@ -84,6 +88,10 @@ flowchart LR
 ```
 
 打包输出在 `dist/v1.2.2/`，安装入口为 `TS3-ScreenShare.exe`。预编译安装包可在 GitHub Releases 下载。历史文档中的「仅直连」说明适用于旧版直连功能。
+
+## Linux 计划
+
+计划推出原生 Linux x86_64 客户端。需要移植 TeamSpeak 插件和进程通信，替换 WinForms 与 WebView2，并验证 X11 与 Wayland 的屏幕捕获。详见[路线图](docs/ROADMAP.md)。
 
 ## 许可
 
