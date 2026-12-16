@@ -83,8 +83,8 @@ flowchart LR
 ```powershell
 .\scripts\setup.ps1
 .\scripts\build.ps1
-.\scripts\test.ps1
 .\scripts\package.ps1
+.\scripts\test.ps1
 ```
 
 打包输出在 `dist/v1.2.2/`，安装入口为 `TS3-ScreenShare.exe`。预编译安装包可在 GitHub Releases 下载。历史文档中的「仅直连」说明适用于旧版直连功能。

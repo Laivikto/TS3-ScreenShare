@@ -83,8 +83,8 @@ On Windows x64, prepare Git, the .NET 8 SDK, MinGW-w64, CMake, and Ninja. Run th
 ```powershell
 .\scripts\setup.ps1
 .\scripts\build.ps1
-.\scripts\test.ps1
 .\scripts\package.ps1
+.\scripts\test.ps1
 ```
 
 Packages are written to `dist/v1.2.2/`. Run `TS3-ScreenShare.exe` to install, or download a prebuilt package from GitHub Releases. Older documentation describing direct-only behavior refers to earlier versions.
