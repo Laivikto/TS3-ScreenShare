@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TS3 ScreenShare</title>
+  <link rel="stylesheet" href="app.css?ui=3" />
+</head>
+<body>
+  <div id="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo"><img src="cast.png" alt="TS3 投屏"></div>
+        <div>
+          <div class="brand-name">TS3 ScreenShare</div>
+          <div class="brand-ver">V1.2.2</div>
+        </div>
+      </div>
+      <nav id="nav">
+        <button class="nav-item active" data-view="home"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 10 12 3 21 10V21H15V14H9V21H3Z"/></svg></span><span data-i18n="首页">首页</span></button>
+        <button class="nav-item" data-view="share"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 4H21V17H3ZM12 17V21M7 21H17M12 14V7M9 10L12 7 15 10"/></svg></span><span data-i18n="共享控制">共享控制</span></button>
+        <button class="nav-item" data-view="members"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M15 20V18Q15 14 9 14T3 18V20M9 4a4 4 0 1 1 0 8a4 4 0 1 1 0-8M16 5Q22 8 16 11M18 14Q22 15 21 20"/></svg></span><span data-i18n="共享成员">共享成员</span></button>
+        <button class="nav-item" data-view="player"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 4H21V20H3ZM10 8L16 12 10 16Z"/></svg></span><span data-i18n="观看窗口">观看窗口</span></button>
+        <div class="nav-sep"></div>
+        <button class="nav-item" data-view="quality"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 6H8M12 6H21M3 12H14M18 12H21M3 18H6M10 18H21M10 4V8M16 10V14M8 16V20"/></svg></span><span data-i18n="画质设置">画质设置</span></button>
+        <button class="nav-item" data-view="network"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 8H21L17 4M21 16H3L7 20"/></svg></span><span data-i18n="网络设置">网络设置</span></button>
+        <button class="nav-item" data-view="diag"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M2 12H7L10 4 14 20 17 12H22"/></svg></span><span data-i18n="网络诊断">网络诊断</span></button>
+        <button class="nav-item" data-view="about"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M12 3A9 9 0 1 1 11.99 3M12 11V16M12 8V8.2"/></svg></span><span data-i18n="关于">关于</span></button>
+      </nav>
+      <div class="side-status">
+        <div class="side-line"><span class="dot" id="side-pipe-dot"></span><span id="side-pipe-text">插件通道：连接中…</span></div>
+        <div class="side-line"><span class="dot" id="side-ts3-dot"></span><span id="side-ts3-text">TS3：未连接</span></div>
+      </div>
+    </aside>
+
+    <main>
+      <header class="topbar">
+        <div class="conn-info" id="top-conn">TS3：未连接</div>
+        <div class="top-actions">
+          <span id="share-badge" class="badge badge-blue hidden">● 正在共享</span>
+          <span id="watch-badge" class="badge badge-green hidden">● 正在观看</span>
+          <button id="btn-stop-share-top" class="btn btn-danger btn-sm hidden" data-i18n="停止共享">停止共享</button>
+        </div>
+      </header>
+      <div class="content">
+        <!-- ============ 首页 ============ -->
+        <section id="view-home" class="view active">
+          <h1 class="page-title" data-i18n="屏幕共享">屏幕共享</h1>
+          <p class="page-sub" data-i18n="为 TeamSpeak 3 提供实时屏幕共享，同频道成员先测试连接，再申请观看。共享者允许后才发送画面。">为 TeamSpeak 3 提供实时屏幕共享，同频道成员先测试连接，再申请观看。共享者允许后才发送画面。</p>
+          <label class="cast-pref"><input id="cast-auto" type="checkbox" checked> 同频道自动申请观看，获准后自动加入</label>
+          <div class="hero-actions">
+            <button id="btn-home-start" class="btn btn-ghost btn-lg"><span>▶</span> <span data-i18n="开始共享">开始共享</span></button>
+            <button id="btn-home-relay" class="btn btn-primary btn-lg"><img src="cast.png" class="cast-icon" alt=""> 服务器转发</button>
+            <button id="btn-home-members" class="btn btn-ghost btn-lg"><span data-i18n="查看共享成员">查看共享成员</span></button>
+            <button id="btn-home-player" class="btn btn-ghost btn-lg"><span data-i18n="打开观看窗口">打开观看窗口</span></button>
+          </div>
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title"><span data-i18n="当前 TS3 状态">当前 TS3 状态</span><button id="btn-refresh-state" class="btn btn-ghost btn-sm" data-i18n="刷新">刷新</button></div>
+              <div id="home-ts3" class="kv-list"></div>
+            </div>
+            <div class="card">
+              <div class="card-title"><span data-i18n="当前共享概览">当前共享概览</span></div>
+              <div id="home-overview"></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-title"><span data-i18n="当前频道正在共享的成员">当前频道正在共享的成员</span><span id="home-share-count" class="muted"></span></div>
+            <div id="home-shares"></div>
+          </div>
+        </section>
+
+        <!-- ============ 共享控制 ============ -->
+        <section id="view-share" class="view">
+          <h1 class="page-title" data-i18n="共享控制">共享控制</h1>
+          <div id="monitor" class="hidden">
+            <div class="monitor-head"><strong>本机预览</strong><span id="monitor-size"></span>
+              <button class="btn btn-ghost btn-sm" id="monitor-toggle">隐藏预览</button>
+              <button class="btn btn-ghost btn-sm" id="monitor-full">全屏</button></div>
+            <video id="monitor-video" muted autoplay playsinline></video>
+          </div>
+          <div id="share-control-root"></div>
+        </section>
+
+        <!-- ============ 共享成员 ============ -->
+        <section id="view-members" class="view">
+          <h1 class="page-title" data-i18n="共享成员">共享成员</h1>
+          <p class="page-sub" data-i18n="仅显示当前 TS3 频道内的成员与共享状态，其他频道和服务器相互隔离。">仅显示当前 TS3 频道内的成员与共享状态，其他频道和服务器相互隔离。</p>
+          <div class="card">
+            <div class="card-title"><span id="members-channel-label">当前频道成员</span><button id="btn-members-refresh" class="btn btn-ghost btn-sm" data-i18n="刷新">刷新</button></div>
+            <div id="members-list"></div>
+          </div>
+        </section>
+
+        <!-- ============ 观看窗口 ============ -->
+        <section id="view-player" class="view">
+          <div class="player-head">
+            <div>
+              <h1 class="page-title" data-i18n="观看窗口">观看窗口</h1>
+              <div id="player-sub" class="page-sub">尚未观看任何共享</div>
+            </div>
+            <div class="player-head-actions">
+              <button id="btn-player-fullscreen" class="btn btn-ghost btn-sm" >窗口最大化</button>
+              <button id="btn-player-topmost" class="btn btn-ghost btn-sm" data-i18n="窗口置顶">窗口置顶</button>
+              <button id="btn-player-stop" class="btn btn-danger btn-sm hidden" data-i18n="停止观看">停止观看</button>
+            </div>
+          </div>
+          <div id="player-empty" class="card empty-card">
+            <div class="empty-ico">▣</div>
+            <p data-i18n="尚未观看任何共享">尚未观看任何共享</p>
+            <p class="muted" data-i18n="请在“共享成员”中选择正在共享的成员，或使用 TS3 用户右键菜单测试连接。">请在“共享成员”中选择正在共享的成员，或使用 TS3 用户右键菜单测试连接。</p>
+            <button id="btn-player-goto-members" class="btn btn-primary" data-i18n="前往共享成员">前往共享成员</button>
+          </div>
+          <div id="player-status" class="card hidden">
+            <p class="muted small">直连测试期间双方可通过网络连接获知对方 IP。软件不显示地址。</p>
+            <div id="player-status-text" class="status-big">正在连接…</div>
+            <button id="btn-player-apply" class="btn btn-primary hidden">申请观看</button>
+            <div id="player-error-actions" class="row gap hidden">
+              <button id="btn-player-retry" class="btn btn-primary" data-i18n="重新连接">重新连接</button>
+              <button id="btn-player-cancel" class="btn btn-ghost" data-i18n="取消">取消</button>
+            </div>
+          </div>
+          <div id="player-stage" class="player-stage hidden"><button class="btn btn-sm" id="btn-player-restore">还原窗口 · Esc</button>
+            <div class="video-wrap" id="video-wrap">
+              <video id="remote-video" autoplay playsinline></video>
+              <div class="video-overlay-top">
+                <span class="badge badge-green" id="player-state-badge">观看中</span>
+                <span id="player-sharer-overlay"></span>
+              </div>
+            </div>
+            <div class="player-controls">
+              <button id="btn-player-mute" class="btn btn-ghost btn-sm">🔊</button>
+              <input id="player-volume" type="range" min="0" max="1" step="0.05" value="1" title="音量" />
+              <span class="muted small" id="player-volume-label">100%</span>
+              <span class="flex-1"></span>
+              <button id="btn-player-reconnect2" class="btn btn-ghost btn-sm" data-i18n="重新连接">重新连接</button>
+              <button id="btn-player-stop2" class="btn btn-danger btn-sm" data-i18n="停止观看">停止观看</button>
+            </div>
+          </div>
+          <div class="card" id="player-stats-card">
+            <div class="card-title"><span data-i18n="实时媒体统计">实时媒体统计</span><span class="muted small" data-i18n="数据来自 WebRTC getStats() 实时统计">数据来自 WebRTC getStats() 实时统计</span></div>
+            <div id="player-stats" class="stat-grid"></div>
+          </div>
+        </section>
+
+        <!-- ============ 画质设置 ============ -->
+        <section id="view-quality" class="view">
+          <h1 class="page-title" data-i18n="画质设置">画质设置</h1>
+          <p class="page-sub" data-i18n="预设中的数值为目标参数，程序会根据硬件能力、网络状况和编码器实际支持自动调整。">预设中的数值为目标参数，程序会根据硬件能力、网络状况和编码器实际支持自动调整。</p>
+          <div id="quality-presets" class="preset-grid"></div>
+          <div class="card" id="quality-custom-card">
+            <div class="card-title" data-i18n="自定义参数">自定义参数</div>
+            <div class="form-grid">
+              <label>分辨率宽度（像素）<input id="q-width" type="number" min="320" max="3840" step="2" /></label>
+              <label>分辨率高度（像素）<input id="q-height" type="number" min="240" max="2160" step="2" /></label>
+              <label>帧率（FPS）<input id="q-fps" type="number" min="1" max="60" /></label>
+              <label>最大码率（Kbps）<input id="q-kbps" type="number" min="200" max="20000" step="50" /></label>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-title" data-i18n="音频共享">音频共享</div>
+            <label class="check-line"><input id="q-audio" type="checkbox" /> <span data-i18n="共享系统声音（默认关闭）">共享系统声音（默认关闭）</span></label>
+            <p class="hint" data-i18n="仅在明确开启后才会请求采集系统/窗口声音；采集整个系统声音时可能产生语音回声，请配合耳机或关闭不需要的声音来源。TS3 原有语音聊天保持不变。">仅在明确开启后才会请求采集系统/窗口声音；采集整个系统声音时可能产生语音回声，请配合耳机或关闭不需要的声音来源。TS3 原有语音聊天保持不变。</p>
+            <div class="row gap">
+              <button id="btn-quality-save" class="btn btn-primary" data-i18n="保存设置">保存设置</button>
+              <button id="btn-quality-apply" class="btn btn-ghost" data-i18n="应用到当前共享">应用到当前共享</button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-title" data-i18n="界面语言">界面语言</div>
+            <div class="row gap">
+              <select id="q-locale">
+                <option value="zh-CN">简体中文</option>
+                <option value="en-US">English</option>
+              </select>
+              <button id="btn-locale-save" class="btn btn-ghost btn-sm" data-i18n="应用语言">应用语言</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============ 网络设置 ============ -->
+        <section id="view-network" class="view">
+          <h1 class="page-title" data-i18n="网络设置">网络设置</h1>
+          <div class="card">
+            <div class="card-title" data-i18n="连接方式（固定）">连接方式（固定）</div>
+            <div class="kv-list">
+              <div class="kv-k">信令方式</div><div class="kv-v">直连使用 TS3 插件消息 · 服务器转发使用 LiveKit</div>
+              <div class="kv-k">STUN</div><div class="kv-v">自动（多节点检测、并行收集、失败节点临时跳过、冷却结束自动恢复）</div>
+              <div class="kv-k">IPv6</div><div class="kv-v">自动（同时收集 IPv6 host / srflx 候选；不修改系统网卡、路由或防火墙）</div>
+              <div class="kv-k">网络优化</div><div class="kv-v">自动（多网卡候选、候选去重、Trickle 增量批量、并行收集）</div>
+              <div class="kv-k">自动重连</div><div class="kv-v">开启（ICE Restart → 重建连接 + 备用 STUN → 备用节点轮换 → 诊断）</div>
+            </div>
+            <p class="hint" data-i18n="本版本只使用 TS3 服务器和免费公共 STUN，不使用 TURN、独立信令服务器、管理员权限或端口映射，普通用户无需填写任何服务器地址。TS3 插件消息只承载发现、授权与 WebRTC 信令，不传输视频；视频仅由双方 P2P 传输。纯 P2P 在对称 NAT、UDP 受限或严格防火墙环境下可能无法连通，本程序不会用中继伪装成功。">本版本只使用 TS3 服务器和免费公共 STUN，不使用 TURN、独立信令服务器、管理员权限或端口映射，普通用户无需填写任何服务器地址。TS3 插件消息只承载发现、授权与 WebRTC 信令，不传输视频；视频仅由双方 P2P 传输。纯 P2P 在对称 NAT、UDP 受限或严格防火墙环境下可能无法连通，本程序不会用中继伪装成功。</p>
+          </div>
+          <div class="card">
+            <div class="card-title" data-i18n="连接参数">连接参数</div>
+            <div class="form-grid">
+              <label>连接/恢复等待时间（秒）<input id="n-timeout" type="number" min="5" max="60" /></label>
+              <label>最大观看人数（每路共享）<input id="n-maxviewers" type="number" min="1" max="16" /></label>
+            </div>
+            <details id="n-advanced">
+              <summary data-i18n="高级：自定义 STUN 服务器（可选）">高级：自定义 STUN 服务器（可选）</summary>
+              <label class="block-label">每行一个（stun: 或 stuns: 开头，最多 8 个；留空 = 自动公共池，推荐）
+                <textarea id="n-stun" rows="3" placeholder="留空 = 自动（Cloudflare、Google、小米 miwifi、哔哩哔哩等公共 STUN）"></textarea>
+              </label>
+              <p class="hint" data-i18n="自定义节点会与自动池合并使用，不使用 TURN；不可用时同样会临时跳过，冷却结束自动重试。">自定义节点会与自动池合并使用，不使用 TURN；不可用时同样会临时跳过，冷却结束自动重试。</p>
+            </details>
+            <div class="row gap">
+              <button id="btn-network-save" class="btn btn-primary" data-i18n="保存设置">保存设置</button>
+              <button id="btn-network-reset" class="btn btn-ghost" data-i18n="恢复默认设置">恢复默认设置</button>
+            </div>
+            <p class="hint" data-i18n="恢复默认设置仅恢复网络参数（自动 STUN、超时 12 秒、最大观看 3 人），不影响画质、语言等个人设置。">恢复默认设置仅恢复网络参数（自动 STUN、超时 12 秒、最大观看 3 人），不影响画质、语言等个人设置。</p>
+          </div>
+          <div class="card">
+            <div class="card-title" data-i18n="网络检测与诊断">网络检测与诊断</div>
+            <div class="row gap">
+              <button id="btn-net-detect" class="btn btn-primary btn-sm" data-i18n="网络检测">网络检测</button>
+              <button id="btn-net-copy" class="btn btn-ghost btn-sm" data-i18n="复制诊断报告">复制诊断报告</button>
+              <span id="net-detect-result" class="muted small"></span>
+              <span id="net-copy-result" class="muted small"></span>
+            </div>
+            <p id="net-stun-status" class="hint">自动公共 STUN 节点将在开始共享/观看或点击“网络检测”时按需检测，空闲时不探测。</p>
+            <div id="net-stun-list" class="kv-list"></div>
+          </div>
+        </section>
+
+        <!-- ============ 网络诊断 ============ -->
+        <section id="view-diag" class="view">
+          <h1 class="page-title" data-i18n="网络诊断">网络诊断</h1>
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title"><span data-i18n="运行状态">运行状态</span><button id="btn-diag-refresh" class="btn btn-ghost btn-sm" data-i18n="刷新">刷新</button></div>
+              <div id="diag-state" class="kv-list"></div>
+            </div>
+            <div class="card">
+              <div class="card-title" data-i18n="网络检测与 ICE 状态">网络检测与 ICE 状态</div>
+              <div class="row gap">
+                <button id="btn-diag-detect" class="btn btn-primary btn-sm" data-i18n="网络检测">网络检测</button>
+                <span id="diag-net-result" class="muted"></span>
+              </div>
+              <div id="diag-ice" class="kv-list" style="margin-top:12px"></div>
+              <p class="hint" data-i18n="只检测免费公共 STUN 与当前 WebRTC ICE 候选，不访问独立信令服务器或 TURN。">只检测免费公共 STUN 与当前 WebRTC ICE 候选，不访问独立信令服务器或 TURN。</p>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-title" data-i18n="当前媒体统计快照">当前媒体统计快照</div>
+            <div id="diag-stats" class="stat-grid"></div>
+          </div>
+          <div class="card">
+            <div class="card-title" data-i18n="日志与诊断报告">日志与诊断报告</div>
+            <div class="row gap">
+              <button id="btn-diag-copy" class="btn btn-ghost btn-sm" data-i18n="复制诊断报告">复制诊断报告</button>
+              <button id="btn-diag-openlogs" class="btn btn-ghost btn-sm" data-i18n="打开日志目录">打开日志目录</button>
+              <span id="diag-copy-result" class="muted small"></span>
+            </div>
+            <p class="hint" data-i18n="报告已脱敏：不包含完整 IP 地址、SDP、候选地址、凭据、Token、SID/UID、服务器/频道名称、昵称或用户名。">报告已脱敏：不包含完整 IP 地址、SDP、候选地址、凭据、Token、SID/UID、服务器/频道名称、昵称或用户名。</p>
+            <textarea id="diag-report" rows="10" class="mono" readonly></textarea>
+          </div>
+        </section>
+
+        <!-- ============ 关于 ============ -->
+        <section id="view-about" class="view">
+          <h1 class="page-title" data-i18n="关于和版本信息">关于和版本信息</h1>
+          <div class="card about-hero">
+            <div class="brand-logo big"><img src="cast.png" alt="TS3 投屏"></div>
+            <div>
+              <div class="about-name">TS3 ScreenShare V1.2.2</div>
+              <div class="muted">TeamSpeak 3 屏幕共享插件 · Windows x64 · 插件 API 26</div>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title" data-i18n="版本信息">版本信息</div>
+              <div id="about-info" class="kv-list"></div>
+            </div>
+            <div class="card">
+              <div class="card-title" data-i18n="隐私与安全">隐私与安全</div>
+              <ul class="bullet-list">
+                <li>所有屏幕采集由本机用户主动点击确认后才会开始，远程消息无法开启本机采集。</li>
+                <li>服务器转发模式通过 LiveKit 服务分发视频。持有有效邀请链接的人可直接在浏览器中观看，请勿公开链接。</li>
+              <li>直连模式的屏幕画面通过 WebRTC（DTLS-SRTP 加密）在参与者之间 P2P 传输，不经过 TS3 服务器、独立信令服务器或任何第三方中转/平台；TS3 仅定向转发 SDP/候选等信令（服务器可见信令，但看不到媒体内容）。</li>
+                <li>TS3 插件仅用于同频道发现、观看授权、身份校验与信令分片转发，不传输视频帧；不使用 TURN 中继。</li>
+                <li>不采集 TS3 密码、身份私钥等无关数据；日志与诊断报告不记录完整 IP、SDP、候选地址、token 或凭据。</li>
+                <li>不包含广告、遥测或隐藏数据上传；不添加开机自启与常驻服务。</li>
+              </ul>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-title" data-i18n="第三方组件与许可">第三方组件与许可</div>
+            <ul class="bullet-list" id="about-licenses"></ul>
+          </div>
+          <div class="card">
+            <div class="card-title" data-i18n="数据目录">数据目录</div>
+            <div id="about-paths" class="kv-list"></div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- ============ 共享源选择/确认弹窗 ============ -->
+  <div id="modal-share" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <div class="modal-title" id="share-modal-title">开始共享屏幕</div>
+        <button class="icon-btn" id="btn-share-modal-close">✕</button>
+      </div>
+      <div class="modal-body">
+        <fieldset id="session-quality">
+          <legend>本次共享画质</legend>
+          <label>清晰度<select id="session-preset">
+            <option value="low">省流</option><option value="standard">标准</option><option value="hd">高清</option><option value="smooth">流畅</option><option value="custom">自定义</option>
+          </select></label>
+          <label>分辨率<select id="session-size"><option>854 × 480</option><option>1280 × 720</option><option>1920 × 1080</option></select></label>
+          <label>帧率 (FPS)<input id="session-fps" type="number" min="1" max="60" required list="fps-values"><datalist id="fps-values"><option value="15"><option value="24"><option value="30"><option value="60"></datalist></label>
+          <label>码率 (Kbps)<input id="session-rate" type="number" min="200" max="20000" required list="rate-values"><datalist id="rate-values"><option value="800"><option value="2500"><option value="4500"><option value="8000"></datalist></label>
+        </fieldset>
+        <div id="share-pick-area">
+          <div class="pick-placeholder"><strong>选择要共享的显示器或窗口</strong><p class="muted">选好后可先预览，点击「开始共享」才会发送画面。</p></div>
+          <div class="row gap center">
+            <button id="btn-pick-source" class="btn btn-primary btn-lg" data-i18n="选择屏幕或窗口">选择屏幕或窗口</button>
+          </div>
+        </div>
+        <div id="share-preview-area" class="hidden">
+          <div class="preview-wrap">
+            <video id="preview-video" autoplay muted playsinline></video>
+          </div>
+          <div class="preview-meta">
+            <div class="meta-row"><span class="meta-k" data-i18n="共享源">共享源</span><span class="meta-v" id="preview-source-label">—</span></div>
+            <div class="meta-row"><span class="meta-k" data-i18n="当前 TS3 频道">当前 TS3 频道</span><span class="meta-v" id="preview-channel">—</span></div>
+            <div class="meta-row"><span class="meta-k" data-i18n="系统声音">系统声音</span><span class="meta-v" id="preview-audio">—</span></div>
+          </div>
+        </div>
+        <div id="share-modal-error" class="error-box hidden"></div>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-share-cancel" class="btn btn-ghost" data-i18n="取消">取消</button>
+        <button id="btn-pick-again" class="btn btn-ghost hidden" data-i18n="重新选择">重新选择</button>
+        <button id="btn-share-confirm" class="btn btn-primary hidden" data-i18n="开始共享">开始共享</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 观看请求确认弹窗 ============ -->
+  <div id="cast-prompt" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head"><div class="modal-title">服务器投屏 · 观看申请</div></div>
+      <div class="modal-body"><p id="cast-request"></p></div>
+      <div class="modal-foot"><button id="cast-no" class="btn btn-ghost">拒绝</button>
+        <button id="cast-yes" class="btn btn-primary">允许观看</button></div>
+    </div>
+  </div>
+  <div id="modal-incoming" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div class="modal-title" data-i18n="观看请求">观看请求</div>
+      </div>
+      <div class="modal-body">
+        <p id="incoming-text">有成员请求观看你的屏幕共享。</p>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-incoming-reject" class="btn btn-ghost" data-i18n="拒绝">拒绝</button>
+        <button id="btn-incoming-accept" class="btn btn-primary" data-i18n="允许观看">允许观看</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toasts"></div>
+  <script>
+    window.addEventListener('error', function (e) {
+      try { window.chrome.webview.postMessage(JSON.stringify({ type: 'log', level: 'error', msg: 'JS错误: ' + (e.message || e.error) + ' @' + (e.filename || '') + ':' + e.lineno })); } catch (_) {}
+    });
+    window.addEventListener('unhandledrejection', function (e) {
+      try { window.chrome.webview.postMessage(JSON.stringify({ type: 'log', level: 'error', msg: 'JS未处理异常: ' + (e.reason && e.reason.message ? e.reason.message : e.reason) })); } catch (_) {}
+    });
+  </script>
+  <script src="net-core.js?ui=4"></script>
+  <script src="app.js?ui=4"></script>
+</body>
+</html>

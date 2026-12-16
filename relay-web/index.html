@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TS3 屏幕转发</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101917;color:#f1f7f3;font:16px/1.6 system-ui,sans-serif}
+main{width:min(92%,950px);margin:7vh auto}h1{font-size:clamp(28px,5vw,52px);margin:.2em 0}
+p{color:#c0d3ca}button,a,input{font:inherit}button{border:0;border-radius:10px;padding:.65rem 1rem;margin:0 .4rem .5rem 0;background:#b9efcf;color:#132c23;cursor:pointer}button:disabled{opacity:.5}a{color:#b9efcf}input{width:100%;padding:10px;border:1px solid #718a81;border-radius:8px;background:#253b33;color:white;margin:.6rem 0}
+video{width:100%;background:#000;border-radius:12px;max-height:70vh}small{color:#acc1b7}[hidden]{display:none!important}
+body{background:#101a28;color:#e7f2ff;font-family:"Microsoft YaHei UI",system-ui,sans-serif}
+main{width:min(92%,1100px);margin:5vh auto}
+small{display:flex;align-items:center;gap:10px;font-weight:600;color:#9fd7ff}
+small img{width:32px;height:32px}
+h1{font-size:clamp(23px,4vw,36px)}
+p{color:#bacde0}
+button{color:white;background:#1868cc}
+#stop{background:#a83e50}
+#fit{background:#294768}
+input{background:#192d44;border-color:#446283}
+video{object-fit:contain;display:block}
+body.fit{overflow:hidden;background:#05090e}
+.fit main{width:100%;margin:0;height:100dvh;display:flex;flex-direction:column}
+.fit main>:not(video):not(#fit){display:none}
+.fit video{height:100%;width:100%;max-height:none;border-radius:0}
+.fit #fit{position:fixed;right:14px;top:12px;z-index:5;opacity:.28;margin:0;padding:7px 12px;font-size:13px}
+.fit #fit:hover,.fit #fit:focus{opacity:1}
+</style>
+<main><small><img src="/ts-share/cast.png" alt="">TS3 ScreenShare · Laivikto</small><h1 id="title">屏幕转发</h1>
+<p id="status" role="status">TS3 继续负责语音。屏幕画面通过服务器转发。</p>
+<button id="start">选择屏幕并开始</button><button id="join" hidden>进入观看</button>
+<button id="stop" hidden>停止共享</button><a id="login" href="/login" hidden>登录网站管理员账号</a>
+<div id="invite" hidden><label for="address">观看地址</label><input id="address" readonly><button id="copy">复制观看地址</button></div>
+<button id="fit" hidden>铺满窗口</button>
+<video id="video" playsinline autoplay muted controls controlslist="nofullscreen" hidden></video>
+</main><script src="/ts-share/livekit.umd.min.js"></script><script src="/ts-share/page.js?v=122"></script>
+</html>
