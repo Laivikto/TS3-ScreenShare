@@ -85,6 +85,7 @@ foreach ($stageRoot in @($Ts3Stage, $ZipStage)) {
 }
 
 Copy-Item (Join-Path $Root 'README.md') (Join-Path $ZipStage 'README.md') -Force
+Copy-Item (Join-Path $Root 'README.zh.md') (Join-Path $ZipStage 'README.zh.md') -Force
 Copy-Item (Join-Path $Root 'LICENSE') (Join-Path $ZipStage 'LICENSE') -Force
 Copy-Item (Join-Path $Root 'CHANGELOG.md') (Join-Path $ZipStage 'CHANGELOG.md') -Force
 Copy-Item (Join-Path $Root 'docs') (Join-Path $ZipStage 'docs') -Recurse -Force
@@ -139,7 +140,7 @@ foreach ($d in @('app', 'plugin', 'core', 'relay-web', 'docs', 'installer', 'pac
     Get-ChildItem $dstDir -Recurse -Directory -Include 'obj', 'bin', 'node_modules', '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     Get-ChildItem $dstDir -Recurse -File -Include '*.log', '*.pdb', '*.exe', '*.dll', 'config.json' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 }
-foreach ($f in @('README.md', 'CHANGELOG.md', 'CMakeLists.txt', 'CMakePresets.json', 'LICENSE', 'NuGet.Config', '.gitignore')) {
+foreach ($f in @('README.md', 'README.zh.md', 'CHANGELOG.md', 'CMakeLists.txt', 'CMakePresets.json', 'LICENSE', 'NuGet.Config', '.gitignore')) {
     if (Test-Path (Join-Path $Root $f)) { Copy-Item (Join-Path $Root $f) (Join-Path $SrcStage $f) -Force }
 }
 Get-ChildItem $SrcStage -Recurse -Directory -Filter '.tools' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
