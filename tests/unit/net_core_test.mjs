@@ -1,8 +1,8 @@
 // V1.1.2 纯逻辑核心测试（Node，无浏览器依赖）
 // 注：工作区上层 package.json 可能为 type=module；浏览器按经典脚本加载时
 // net-core.js 会挂到 globalThis.NetCore，这里统一按该方式使用。
-await import('../../app/wwwroot/net-core.js');
-const NC = globalThis.NetCore;
+const netCoreModule = await import('../../app/wwwroot/net-core.js');
+const NC = netCoreModule.default ?? globalThis.NetCore;
 let pass = 0, fail = 0;
 const fails = [];
 function check(name, cond, detail) {

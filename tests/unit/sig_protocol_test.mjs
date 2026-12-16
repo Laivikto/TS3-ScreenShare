@@ -227,8 +227,8 @@ function makeMsg(text, id, gen, cap) {
 }
 {
   // V1.1.2 强约束：只允许 TS3 插件消息信令 + 免费公共 STUN 的纯 P2P，不再有 TURN/仅中转/独立信令服务器
-  await import('../../app/wwwroot/net-core.js');
-  const NC = globalThis.NetCore;
+  const netCoreModule = await import('../../app/wwwroot/net-core.js');
+  const NC = netCoreModule.default ?? globalThis.NetCore;
   const fnUrls = extractFn(appJs, 'makePcConfigForUrls');
   const mk = new Function('NC', fnUrls + '; return makePcConfigForUrls;')(NC);
   const pc = mk(['stun:stun.example:3478']);
