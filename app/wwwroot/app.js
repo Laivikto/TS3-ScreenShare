@@ -14,8 +14,10 @@
   // ============================================================
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  // 宿主桥接：Windows WebView2 提供 window.chrome.webview；Linux Electron 版由 preload 注入 window.ts3ssHost
+  const hostWebview = (window.chrome && window.chrome.webview) || window.ts3ssHost || { postMessage() {}, addEventListener() {} };
   const post = (msg) => {
-    try { window.chrome.webview.postMessage(JSON.stringify(msg)); } catch (e) { /* ignore */ }
+    try { hostWebview.postMessage(JSON.stringify(msg)); } catch (e) { /* ignore */ }
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const randomHex = (bytes = 16) => {
@@ -123,7 +125,7 @@
 
   const state = {
     config: JSON.parse(JSON.stringify(DEFAULT_CONFIG)),
-    appInfo: { version: '1.2.2', pipeConnected: false, ts3Pid: 0, logDir: '', appDataDir: '', webView2Version: '', dotnetVersion: '', topMost: false },
+    appInfo: { version: '1.2.2', pipeConnected: false, ts3Pid: 0, logDir: '', appDataDir: '', webView2Version: '', dotnetVersion: '', topMost: false, platform: '', runtimeName: '', runtimeVersion: '', audioSupported: true },
     pipeConnected: false,
     ts3: { connections: [], shares: [], own: { active: false, paused: false, sch: 0, sid: '', title: '', viewers: 0 } },
     activeSch: null,
@@ -334,7 +336,7 @@
   }
   function precheckNetwork() {
     ensureStunPool();
-    if (typeof RTCPeerConnection === 'undefined') return t('当前 WebView2 环境不支持 WebRTC');
+    if (typeof RTCPeerConnection === 'undefined') return t('当前运行环境不支持 WebRTC');
     return '';
   }
 
@@ -892,7 +894,7 @@
       const netErr = precheckNetwork();
       if (netErr) { toast(netErr, 'warn'); return; }
       if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
-        toast('当前环境不支持屏幕采集（getDisplayMedia 不可用），请确认 WebView2 Runtime 版本', 'error');
+        toast('当前环境不支持屏幕采集（getDisplayMedia 不可用），请确认运行环境支持屏幕采集', 'error');
         return;
       }
     } else if (state.share.phase === 'idle') {
@@ -942,7 +944,7 @@
     if (!src) return;
     $('#preview-source-label').textContent = src.label || '屏幕/窗口';
     $('#preview-channel').textContent = conn ? `${conn.serverName || ''} / ${conn.channelName || ''}`.trim() : '—';
-    $('#preview-audio').textContent = src.audioTrack ? t('已采集到系统/窗口声音') : (state.config.shareAudio ? t('未采集到声音（系统或浏览器不支持）') : t('未开启（默认关闭）'));
+    $('#preview-audio').textContent = src.audioTrack ? t('已采集到系统/窗口声音') : (state.appInfo.audioSupported === false ? t('未开启（Linux 版暂不支持共享系统声音）') : (state.config.shareAudio ? t('未采集到声音（系统或浏览器不支持）') : t('未开启（默认关闭）')));
   }
   function captureLabel(track) {
     const label = track.label || '';
@@ -965,7 +967,7 @@
     stopPendingSource();
     state.source = null;
     try {
-      const wantAudio = !!state.config.shareAudio;
+      const wantAudio = state.appInfo.audioSupported !== false && !!state.config.shareAudio;
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: { width: {ideal: 960, max: 960}, height: {ideal: 540, max: 540}, frameRate: {ideal: 15, max: 15} },
         audio: wantAudio ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : false
@@ -3310,7 +3312,15 @@
     $('#q-height').value = cu.height || 720;
     $('#q-fps').value = cu.fps || 30;
     $('#q-kbps').value = cu.maxKbps || 2500;
-    $('#q-audio').checked = !!state.config.shareAudio;
+    const audioSupported = state.appInfo.audioSupported !== false;
+    const audioCard = $('#quality-audio-card');
+    if (audioCard) audioCard.classList.toggle('hidden', !audioSupported);
+    if (!audioSupported) {
+      $('#q-audio').checked = false;
+      $('#q-audio').disabled = true;
+    } else {
+      $('#q-audio').checked = !!state.config.shareAudio;
+    }
     $('#q-locale').value = state.config.locale || 'zh-CN';
     const cc = $('#quality-custom-card');
     if (cc) cc.style.opacity = state.ui.qualityPreset === 'custom' ? '1' : '0.65';
@@ -3328,7 +3338,8 @@
       if (custom.width % 2) custom.width -= 1;
       if (custom.height % 2) custom.height -= 1;
     }
-    return { quality: preset, custom, shareAudio: $('#q-audio').checked };
+    const audioSupported = state.appInfo.audioSupported !== false;
+    return { quality: preset, custom, shareAudio: audioSupported && $('#q-audio').checked };
   }
 
   function fillNetworkForm() {
@@ -3438,7 +3449,9 @@
     const pool = state.net.pool; const health = state.net.health;
     lines.push('TS3 ScreenShare V' + (state.appInfo.version || '1.2.2') + ' 诊断报告（已脱敏）');
     lines.push('生成时间: ' + new Date().toISOString());
-    lines.push('平台: Windows x64 / WebView2 ' + (state.appInfo.webView2Version || '未知') + ' / .NET ' + (state.appInfo.dotnetVersion || '未知'));
+    const ai = state.appInfo;
+    const runtimeVer = ai.runtimeVersion || ai.webView2Version || '未知';
+    lines.push('平台: ' + (ai.platform || 'Windows x64') + ' / ' + (ai.runtimeName || 'WebView2') + ' ' + runtimeVer + (ai.dotnetVersion ? ' / .NET ' + ai.dotnetVersion : ''));
     lines.push('TS3 插件通道: ' + (state.pipeConnected ? '已连接' : '未连接'));
     lines.push('TS3 连接: ' + (conn ? `已连接（sch=${conn.sch}，频道成员 ${conn.members ? conn.members.length : 0} 人；服务器/频道名称与昵称不写入报告）` : '未连接'));
     lines.push('信令方式: TS3 插件消息（固定；仅 P2P，不使用 TURN / 独立信令服务器）');
@@ -3493,10 +3506,10 @@
         ['应用名称', 'TS3 ScreenShare'],
         ['应用版本', state.appInfo.version || '1.2.2'],
         ['插件版本 / API', '1.2.2 / 26'],
-        ['目标平台', 'Windows 10 / 11 x64'],
+        ['目标平台', state.appInfo.platform || 'Windows 10 / 11 x64'],
         ['界面语言', state.locale === 'en-US' ? 'English (预览)' : '简体中文'],
-        ['WebView2 Runtime', state.appInfo.webView2Version || '未知'],
-        ['.NET 运行时', state.appInfo.dotnetVersion || '未知'],
+        [state.appInfo.runtimeName || 'WebView2 Runtime', state.appInfo.runtimeVersion || state.appInfo.webView2Version || '未知'],
+        ...(state.appInfo.dotnetVersion ? [['.NET 运行时', state.appInfo.dotnetVersion]] : []),
         ['控制协议', 'TSS1 / 协议版本 3（TS3 插件消息信令 + Trickle ICE；兼容 proto=2 旧版）'],
         ['信令模式', 'TS3 插件消息（固定；仅 P2P，不访问独立信令服务器）'],
         ['媒体传输', 'WebRTC P2P（DTLS-SRTP；仅免费公共 STUN，无 TURN / 中继）']
@@ -3505,14 +3518,22 @@
     }
     const lic = $('#about-licenses');
     if (lic) {
-      lic.innerHTML = [
+      const isWindows = !state.appInfo.platform || /Windows/i.test(state.appInfo.platform);
+      lic.innerHTML = (isWindows ? [
         'Microsoft Edge WebView2 Runtime / WebView2 SDK —— 系统运行时与微软许可（用于本地界面与 WebRTC）',
         '.NET 8 / Windows Forms —— MIT License',
         'TeamSpeak 3 Client Plugin SDK —— 由 TeamSpeak Systems GmbH 发布（仅编译期使用头文件，不修改其代码）',
         'MinGW-w64 / GCC —— 插件 DLL 编译工具链（GPL 例外条款，运行时仅依赖 Windows 系统 DLL）',
         '公共 STUN：仅使用公开免费 STUN 节点，不需要账号/端口映射；不使用 TURN 中继，不捆绑任何中转服务。',
         '本程序未使用任何付费商业音视频 SDK，未捆绑广告或遥测组件。'
-      ].map((s) => `<li>${esc(s)}</li>`).join('');
+      ] : [
+        'Electron / Chromium —— MIT License / BSD 风格许可（用于 Linux 本地界面与 WebRTC）',
+        'GCC —— 插件 .so 编译工具链',
+        'TeamSpeak 3 Client Plugin SDK —— 由 TeamSpeak Systems GmbH 发布（仅编译期使用头文件，不修改其代码）',
+        '公共 STUN：仅使用公开免费 STUN 节点，不需要账号/端口映射；不使用 TURN 中继，不捆绑任何中转服务。',
+        'Linux 首版仅支持画面共享，暂不采集系统声音；TS3 原有语音聊天保持不变。',
+        '本程序未使用任何付费商业音视频 SDK，未捆绑广告或遥测组件。'
+      ]).map((s) => `<li>${esc(s)}</li>`).join('');
     }
     const paths = $('#about-paths');
     if (paths) {
@@ -3546,8 +3567,8 @@
         ['我的昵称', conn ? conn.selfName : '—'],
         ['频道成员数', conn ? String(conn.members ? conn.members.length : 0) : '0'],
         ['TS3 进程 PID', String(state.appInfo.ts3Pid || '—')],
-        ['WebView2 Runtime', state.appInfo.webView2Version || '未知'],
-        ['.NET 运行时', state.appInfo.dotnetVersion || '未知'],
+        [state.appInfo.runtimeName || 'WebView2 Runtime', state.appInfo.runtimeVersion || state.appInfo.webView2Version || '未知'],
+        ...(state.appInfo.dotnetVersion ? [['.NET 运行时', state.appInfo.dotnetVersion]] : []),
         ['信令方式', 'TS3 插件消息（固定；仅 P2P 自动，无 TURN / 独立信令服务器）'],
         ['信令状态', signalState],
         ['STUN 自动', `${healthyCount}/${pool.length} 个节点当前可用（自动池 + 自定义）` + (state.net.detecting ? ' · 检测中…' : '')],
@@ -3843,7 +3864,7 @@
   function init() {
     logPage('viewport ' + window.innerWidth + 'x' + window.innerHeight + ' dpr=' + window.devicePixelRatio);
     bindEvents();
-    window.chrome.webview.addEventListener('message', (ev) => {
+    hostWebview.addEventListener('message', (ev) => {
       let data = ev.data;
       if (typeof data === 'string') { try { data = JSON.parse(data); } catch (e) { return; } }
       handleHostMessage(data);

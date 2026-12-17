@@ -206,6 +206,7 @@
   "已采集到系统/窗口声音": "System/window audio captured",
   "未采集到声音（系统或浏览器不支持）": "No audio captured (unsupported by system/browser)",
   "未开启（默认关闭）": "Off (default)",
+  "未开启（Linux 版暂不支持共享系统声音）": "Off (system audio sharing is not yet supported on Linux)",
   "屏幕/窗口": "Screen/Window",
   "当前没有正在进行的共享或观看。": "No active sharing or watching.",
   "共享源已关闭或消失": "Capture source closed or disappeared",

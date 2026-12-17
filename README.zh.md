@@ -89,9 +89,9 @@ flowchart LR
 
 打包输出在 `dist/v1.2.2/`，安装入口为 `TS3-ScreenShare.exe`。预编译安装包可在 GitHub Releases 下载。历史文档中的「仅直连」说明适用于旧版直连功能。
 
-## Linux 计划
+## Linux 客户端
 
-计划推出原生 Linux x86_64 客户端。需要移植 TeamSpeak 插件和进程通信，替换 WinForms 与 WebView2，并验证 X11 与 Wayland 的屏幕捕获。详见[路线图](docs/ROADMAP.md)。
+实验性的 Linux x86_64 客户端（Debian 12，支持 X11 与 Wayland）位于 [app-linux](app-linux/README.linux.zh.md)，包含原生 TS3 插件、Electron 辅助程序和 `.deb` 安装包。暂不支持系统声音共享。
 
 ## 许可
 

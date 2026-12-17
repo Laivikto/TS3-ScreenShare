@@ -89,9 +89,9 @@ On Windows x64, prepare Git, the .NET 8 SDK, MinGW-w64, CMake, and Ninja. Run th
 
 Packages are written to `dist/v1.2.2/`. Run `TS3-ScreenShare.exe` to install, or download a prebuilt package from GitHub Releases. Older documentation describing direct-only behavior refers to earlier versions.
 
-## Linux roadmap
+## Linux client
 
-A native Linux x86_64 client is planned. It requires porting the TeamSpeak plugin and local process communication, replacing WinForms and WebView2, and verifying screen capture on X11 and Wayland. See the [roadmap](docs/ROADMAP.md).
+An experimental Linux x86_64 client (Debian 12, X11 and Wayland) is available under [app-linux](app-linux/README.linux.md). It includes the native TS3 plugin, an Electron companion app, and a `.deb` package. System audio sharing is not supported yet.
 
 ## License
 

@@ -6,15 +6,23 @@
  *   - 读线程：创建管道实例 -> 等待连接 -> 读取并按行分发 -> 断线后重新等待
  *   - 写线程：从有界发送队列写回辅助程序，避免阻塞 TS3 回调线程
  */
+#ifdef _WIN32
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
 #include <sddl.h>
+#else
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "pipe_bridge.h"
 #include "util.h"
+
+#ifdef _WIN32
 
 #define PIPE_BUF_SIZE 65536
 #define MAX_LINE_LEN  60000
@@ -370,3 +378,328 @@ void pipe_bridge_send(const char* line)
     LeaveCriticalSection(&g_lock);
     if (g_event) SetEvent(g_event);
 }
+#else /* POSIX: Unix domain socket server */
+#include <errno.h>
+#include <poll.h>
+#include <pthread.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <time.h>
+#include <unistd.h>
+
+#define MAX_LINE_LEN  60000
+#define MAX_QUEUE     256
+
+typedef struct qnode {
+    char*         line;
+    size_t        len;
+    struct qnode* next;
+} qnode;
+
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_cond = PTHREAD_COND_INITIALIZER;
+static int             g_inited   = 0;
+static volatile int    g_running  = 0;
+static volatile int    g_connected = 0;
+static char            g_pipe_name[256];
+static int             g_listen_fd = -1;
+static int             g_client_fd = -1;
+static unsigned long   g_gen       = 0;
+static pthread_t       g_reader;
+static pthread_t       g_writer;
+static int             g_reader_started = 0;
+static int             g_writer_started = 0;
+static pipe_line_cb    g_on_line = NULL;
+static pipe_conn_cb    g_on_conn = NULL;
+static qnode*          g_qhead = NULL;
+static qnode*          g_qtail = NULL;
+static int             g_qcount = 0;
+
+static void cond_wait_ms(int ms)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_nsec += (long)ms * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec += 1;
+        ts.tv_nsec -= 1000000000L;
+    }
+    pthread_cond_timedwait(&g_cond, &g_lock, &ts);
+}
+
+static void* reader_thread(void* param)
+{
+    (void)param;
+    char linebuf[MAX_LINE_LEN + 2];
+    char buf[8192];
+    size_t linelen = 0;
+    int    overflow = 0;
+
+    while (__atomic_load_n(&g_running, __ATOMIC_SEQ_CST)) {
+        struct pollfd pfd;
+        pfd.fd = g_listen_fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, 200);
+        if (pr <= 0) continue;
+        int cfd = accept(g_listen_fd, NULL, NULL);
+        if (cfd < 0) {
+            if (errno == EINTR) continue;
+            usleep(100 * 1000);
+            continue;
+        }
+        /* Only peers running as the same user may connect (0600 socket + SO_PEERCRED). */
+        struct ucred cred;
+        socklen_t clen = sizeof(cred);
+        if (getsockopt(cfd, SOL_SOCKET, SO_PEERCRED, &cred, &clen) != 0 || cred.uid != getuid()) {
+            plugin_log("WARN", "socket peer rejected uid=%d", (int)(getsockopt(cfd, SOL_SOCKET, SO_PEERCRED, &cred, &clen) == 0 ? cred.uid : (uid_t)-1));
+            close(cfd);
+            continue;
+        }
+        pthread_mutex_lock(&g_lock);
+        g_client_fd = cfd;
+        g_gen++;
+        g_connected = 1;
+        pthread_mutex_unlock(&g_lock);
+        plugin_log("INFO", "socket accepted client fd=%d", cfd);
+        if (g_on_conn) g_on_conn(1);
+
+        linelen = 0;
+        overflow = 0;
+        for (;;) {
+            if (!__atomic_load_n(&g_running, __ATOMIC_SEQ_CST)) break;
+            struct pollfd cp;
+            cp.fd = cfd;
+            cp.events = POLLIN;
+            cp.revents = 0;
+            int cr = poll(&cp, 1, 200);
+            if (cr < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (cr == 0) continue;
+            ssize_t rd = recv(cfd, buf, sizeof(buf), 0);
+            if (rd <= 0) {
+                if (rd < 0 && errno == EINTR) continue;
+                break;
+            }
+            for (ssize_t i = 0; i < rd; ++i) {
+                char c = buf[i];
+                if (c == '\n') {
+                    if (!overflow && linelen > 0) {
+                        if (linebuf[linelen - 1] == '\r') linelen--;
+                        linebuf[linelen] = '\0';
+                        pipe_line_cb cb = g_on_line;
+                        if (cb) cb(linebuf);
+                    }
+                    linelen = 0;
+                    overflow = 0;
+                } else if (!overflow) {
+                    if (linelen < MAX_LINE_LEN) linebuf[linelen++] = c;
+                    else {
+                        overflow = 1;
+                        linelen = 0;
+                    }
+                }
+            }
+        }
+
+        pthread_mutex_lock(&g_lock);
+        g_connected = 0;
+        if (g_client_fd == cfd) g_client_fd = -1;
+        pthread_mutex_unlock(&g_lock);
+        close(cfd);
+        plugin_log("INFO", "socket read loop ended fd=%d", cfd);
+        if (g_on_conn) g_on_conn(0);
+    }
+    return NULL;
+}
+
+static void* writer_thread(void* param)
+{
+    (void)param;
+    while (__atomic_load_n(&g_running, __ATOMIC_SEQ_CST)) {
+        qnode* n = NULL;
+        int fd = -1;
+        unsigned long gen = 0;
+        pthread_mutex_lock(&g_lock);
+        while (__atomic_load_n(&g_running, __ATOMIC_SEQ_CST) && (g_qcount == 0 || !g_connected || g_client_fd < 0)) {
+            cond_wait_ms(200);
+        }
+        if (!__atomic_load_n(&g_running, __ATOMIC_SEQ_CST)) {
+            pthread_mutex_unlock(&g_lock);
+            break;
+        }
+        if (g_qhead && g_connected && g_client_fd >= 0) {
+            n = g_qhead;
+            g_qhead = n->next;
+            if (!g_qhead) g_qtail = NULL;
+            g_qcount--;
+            fd = dup(g_client_fd);
+            gen = g_gen;
+        }
+        pthread_mutex_unlock(&g_lock);
+        if (!n) continue;
+        int ok = (fd >= 0);
+        size_t done = 0;
+        while (ok && done < n->len) {
+            ssize_t w = send(fd, n->line + done, n->len - done, MSG_NOSIGNAL);
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                ok = 0;
+                break;
+            }
+            if (w == 0) {
+                ok = 0;
+                break;
+            }
+            done += (size_t)w;
+        }
+        size_t nlen = n->len;
+        free(n->line);
+        free(n);
+        if (fd >= 0) close(fd);
+        if (!ok) {
+            plugin_log("ERROR", "socket write failed errno=%d len=%lu", errno, (unsigned long)nlen);
+            pthread_mutex_lock(&g_lock);
+            if (g_connected && g_gen == gen && g_client_fd >= 0) shutdown(g_client_fd, SHUT_RDWR);
+            pthread_mutex_unlock(&g_lock);
+            break;
+        }
+    }
+    return NULL;
+}
+
+int pipe_bridge_start(const char* pipeName, pipe_line_cb on_line, pipe_conn_cb on_conn)
+{
+    if (!pipeName || !*pipeName) return -1;
+    if (g_inited) return 0;
+    if (strlen(pipeName) >= sizeof(((struct sockaddr_un*)0)->sun_path)) return -1;
+    pthread_mutex_init(&g_lock, NULL);
+    pthread_cond_init(&g_cond, NULL);
+    snprintf(g_pipe_name, sizeof(g_pipe_name), "%s", pipeName);
+    unlink(g_pipe_name);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        plugin_log("ERROR", "socket create failed errno=%d", errno);
+        return -1;
+    }
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    strncpy(addr.sun_path, pipeName, sizeof(addr.sun_path) - 1);
+    if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
+        plugin_log("ERROR", "socket bind failed path=%s errno=%d", pipeName, errno);
+        close(fd);
+        return -1;
+    }
+    chmod(pipeName, 0600);
+    if (listen(fd, 4) != 0) {
+        plugin_log("ERROR", "socket listen failed errno=%d", errno);
+        close(fd);
+        unlink(pipeName);
+        return -1;
+    }
+    g_listen_fd = fd;
+    g_on_line = on_line;
+    g_on_conn = on_conn;
+    g_qhead = g_qtail = NULL;
+    g_qcount = 0;
+    g_connected = 0;
+    g_client_fd = -1;
+    g_running = 1;
+    g_inited = 1;
+    if (pthread_create(&g_reader, NULL, reader_thread, NULL) != 0) {
+        pipe_bridge_stop();
+        return -1;
+    }
+    g_reader_started = 1;
+    if (pthread_create(&g_writer, NULL, writer_thread, NULL) != 0) {
+        pipe_bridge_stop();
+        return -1;
+    }
+    g_writer_started = 1;
+    return 0;
+}
+
+void pipe_bridge_stop(void)
+{
+    if (!g_inited) return;
+    __atomic_store_n(&g_running, 0, __ATOMIC_SEQ_CST);
+    pthread_mutex_lock(&g_lock);
+    g_connected = 0;
+    int cfd = g_client_fd;
+    g_client_fd = -1;
+    pthread_cond_broadcast(&g_cond);
+    pthread_mutex_unlock(&g_lock);
+    if (cfd >= 0) shutdown(cfd, SHUT_RDWR);
+    if (g_reader_started) {
+        pthread_join(g_reader, NULL);
+        g_reader_started = 0;
+    }
+    if (g_listen_fd >= 0) {
+        close(g_listen_fd);
+        g_listen_fd = -1;
+    }
+    if (g_writer_started) {
+        pthread_join(g_writer, NULL);
+        g_writer_started = 0;
+    }
+    if (g_pipe_name[0]) unlink(g_pipe_name);
+    pthread_mutex_lock(&g_lock);
+    qnode* n = g_qhead;
+    g_qhead = g_qtail = NULL;
+    g_qcount = 0;
+    pthread_mutex_unlock(&g_lock);
+    while (n) {
+        qnode* next = n->next;
+        free(n->line);
+        free(n);
+        n = next;
+    }
+    pthread_cond_destroy(&g_cond);
+    pthread_mutex_destroy(&g_lock);
+    g_inited = 0;
+}
+
+int pipe_bridge_is_connected(void)
+{
+    return __atomic_load_n(&g_connected, __ATOMIC_SEQ_CST) ? 1 : 0;
+}
+
+void pipe_bridge_send(const char* line)
+{
+    if (!line || !g_inited) return;
+    size_t len = strlen(line);
+    if (len > MAX_LINE_LEN - 2) len = MAX_LINE_LEN - 2;
+    qnode* n = (qnode*)calloc(1, sizeof(qnode));
+    if (!n) return;
+    n->line = (char*)malloc(len + 2);
+    if (!n->line) {
+        free(n);
+        return;
+    }
+    memcpy(n->line, line, len);
+    n->line[len] = '\n';
+    n->line[len + 1] = '\0';
+    n->len = len + 1;
+
+    pthread_mutex_lock(&g_lock);
+    if (g_qcount >= MAX_QUEUE && g_qhead) {
+        qnode* old = g_qhead;
+        g_qhead = old->next;
+        if (!g_qhead) g_qtail = NULL;
+        g_qcount--;
+        free(old->line);
+        free(old);
+    }
+    if (g_qtail) g_qtail->next = n;
+    else g_qhead = n;
+    g_qtail = n;
+    g_qcount++;
+    pthread_cond_signal(&g_cond);
+    pthread_mutex_unlock(&g_lock);
+}
+#endif

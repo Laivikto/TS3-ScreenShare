@@ -1,0 +1,14 @@
+#!/bin/sh
+# 把 TS3 ScreenShare 插件安装到当前用户的 TeamSpeak 3 客户端插件目录
+set -e
+SRC="/opt/TS3ScreenShare/plugins/libTS3ScreenShare_linux64.so"
+DEST_DIR="${HOME}/.ts3client/plugins"
+if [ ! -f "$SRC" ]; then
+  echo "找不到插件文件: $SRC（请先安装 ts3-screenshare 软件包）" >&2
+  exit 1
+fi
+mkdir -p "$DEST_DIR"
+cp -f "$SRC" "$DEST_DIR/libTS3ScreenShare_linux64.so"
+chmod 644 "$DEST_DIR/libTS3ScreenShare_linux64.so"
+echo "已安装插件: $DEST_DIR/libTS3ScreenShare_linux64.so"
+echo "请重启 TeamSpeak 3 客户端（或重新加载插件）后，在 设置 → 插件 中确认 TS3 ScreenShare 已启用。"

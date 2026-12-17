@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=TS3 ScreenShare
+Name[zh_CN]=TS3 ScreenShare
+Comment=Screen sharing helper for TeamSpeak 3 (Linux port)
+Exec=/opt/TS3ScreenShare/screenshare
+Icon=/opt/TS3ScreenShare/screenshare.png
+Terminal=false
+Categories=Network;AudioVideo;
+StartupWMClass=ts3-screenshare

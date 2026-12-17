@@ -1,0 +1,12 @@
+#!/bin/sh
+# 从当前用户的 TeamSpeak 3 客户端插件目录移除 TS3 ScreenShare 插件
+set -e
+DEST_DIR="${HOME}/.ts3client/plugins"
+DEST="$DEST_DIR/libTS3ScreenShare_linux64.so"
+if [ -f "$DEST" ]; then
+  rm -f "$DEST"
+  echo "已移除插件: $DEST"
+else
+  echo "未找到插件: $DEST（可能已移除）"
+fi
+echo "请重启 TeamSpeak 3 客户端。"

@@ -1,8 +1,18 @@
 /* TS3-ScreenShare 插件通用工具实现 */
+#ifdef _WIN32
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
 #include <shlobj.h>
 #include <bcrypt.h>
+#else
+#define _GNU_SOURCE
+#include <errno.h>
+#include <limits.h>
+#include <sys/random.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -309,7 +319,21 @@ int random_hex(char* out, size_t len)
     if (!out || len < 2 || (len & 1)) return -1;
     unsigned char raw[64];
     if (len / 2 > sizeof(raw)) return -1;
+#ifdef _WIN32
     if (BCryptGenRandom(NULL, raw, (ULONG)(len / 2), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return -1;
+#else
+    {
+        size_t got = 0;
+        while (got < len / 2) {
+            ssize_t r = getrandom(raw + got, len / 2 - got, 0);
+            if (r < 0) {
+                if (errno == EINTR) continue;
+                return -1;
+            }
+            got += (size_t)r;
+        }
+    }
+#endif
     static const char H[] = "0123456789abcdef";
     for (size_t i = 0; i < len / 2; ++i) {
         out[i * 2]     = H[(raw[i] >> 4) & 0xF];
@@ -321,6 +345,7 @@ int random_hex(char* out, size_t len)
 
 uint64_t now_ms(void)
 {
+#ifdef _WIN32
     FILETIME ft;
     GetSystemTimeAsFileTime(&ft);
     ULARGE_INTEGER u;
@@ -328,13 +353,25 @@ uint64_t now_ms(void)
     u.HighPart = ft.dwHighDateTime;
     /* 100ns 间隔，自 1601 起；减去 1970 差值 */
     return (u.QuadPart - 116444736000000000ULL) / 10000ULL;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000);
+#endif
 }
 
 uint64_t now_tick_ms(void)
 {
+#ifdef _WIN32
     return (uint64_t)GetTickCount64();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000);
+#endif
 }
 
+#ifdef _WIN32
 /* ---------- 编码转换 ---------- */
 
 int utf8_to_wide(const char* utf8, wchar_t* out, size_t outChars)
@@ -446,3 +483,164 @@ void plugin_log(const char* level, const char* fmt, ...)
         fclose(f);
     }
 }
+#else /* POSIX */
+/* ---------- 编码转换（UTF-8 <-> UTF-32，Linux wchar_t 为 32 位） ---------- */
+
+int utf8_to_wide(const char* utf8, wchar_t* out, size_t outChars)
+{
+    if (!out || outChars == 0) return -1;
+    out[0] = L'\0';
+    if (!utf8) return 0;
+    const unsigned char* p = (const unsigned char*)utf8;
+    size_t o = 0;
+    while (*p) {
+        uint32_t cp;
+        int extra;
+        if (*p < 0x80) {
+            cp = *p;
+            extra = 0;
+        } else if ((*p & 0xE0) == 0xC0) {
+            cp = *p & 0x1F;
+            extra = 1;
+        } else if ((*p & 0xF0) == 0xE0) {
+            cp = *p & 0x0F;
+            extra = 2;
+        } else if ((*p & 0xF8) == 0xF0) {
+            cp = *p & 0x07;
+            extra = 3;
+        } else {
+            return -1;
+        }
+        p++;
+        for (int i = 0; i < extra; ++i) {
+            if ((*p & 0xC0) != 0x80) return -1;
+            cp = (cp << 6) | (*p & 0x3F);
+            p++;
+        }
+        if (cp == 0 || o + 1 >= outChars) {
+            out[outChars - 1] = L'\0';
+            return -1;
+        }
+        out[o++] = (wchar_t)cp;
+    }
+    out[o] = L'\0';
+    return 0;
+}
+
+int wide_to_utf8(const wchar_t* wide, char* out, size_t outBytes)
+{
+    if (!out || outBytes == 0) return -1;
+    out[0] = '\0';
+    if (!wide) return 0;
+    size_t o = 0;
+    for (size_t i = 0; wide[i]; ++i) {
+        uint32_t cp = (uint32_t)wide[i];
+        unsigned char buf[4];
+        size_t n;
+        if (cp < 0x80) {
+            buf[0] = (unsigned char)cp;
+            n = 1;
+        } else if (cp < 0x800) {
+            buf[0] = (unsigned char)(0xC0 | (cp >> 6));
+            buf[1] = (unsigned char)(0x80 | (cp & 0x3F));
+            n = 2;
+        } else if (cp < 0x10000) {
+            buf[0] = (unsigned char)(0xE0 | (cp >> 12));
+            buf[1] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
+            buf[2] = (unsigned char)(0x80 | (cp & 0x3F));
+            n = 3;
+        } else {
+            buf[0] = (unsigned char)(0xF0 | (cp >> 18));
+            buf[1] = (unsigned char)(0x80 | ((cp >> 12) & 0x3F));
+            buf[2] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
+            buf[3] = (unsigned char)(0x80 | (cp & 0x3F));
+            n = 4;
+        }
+        if (o + n >= outBytes) {
+            out[outBytes - 1] = '\0';
+            return -1;
+        }
+        memcpy(out + o, buf, n);
+        o += n;
+    }
+    out[o] = '\0';
+    return 0;
+}
+
+/* ---------- 路径与日志 ---------- */
+
+static void ensure_dir_tree(const char* dir)
+{
+    char tmp[PATH_MAX];
+    size_t n = strlen(dir);
+    if (n == 0 || n >= sizeof(tmp)) return;
+    memcpy(tmp, dir, n + 1);
+    for (size_t i = 1; i < n; ++i) {
+        if (tmp[i] == '/') {
+            tmp[i] = '\0';
+            mkdir(tmp, 0700);
+            tmp[i] = '/';
+        }
+    }
+    mkdir(tmp, 0700);
+}
+
+int get_appdata_dir(char* out, size_t outsz)
+{
+    if (!out || outsz == 0) return -1;
+    out[0] = '\0';
+    char dir[PATH_MAX];
+    const char* override_dir = getenv("TS3SS_DATA_DIR");
+    if (override_dir && *override_dir) {
+        snprintf(dir, sizeof(dir), "%s", override_dir);
+    } else {
+        const char* xdg = getenv("XDG_CONFIG_HOME");
+        if (xdg && *xdg) {
+            snprintf(dir, sizeof(dir), "%s/TS3ScreenShare", xdg);
+        } else {
+            const char* home = getenv("HOME");
+            if (!home || !*home) return -1;
+            snprintf(dir, sizeof(dir), "%s/.config/TS3ScreenShare", home);
+        }
+    }
+    ensure_dir_tree(dir);
+    if (strlen(dir) + 1 > outsz) return -1;
+    memcpy(out, dir, strlen(dir) + 1);
+    return 0;
+}
+
+void plugin_log(const char* level, const char* fmt, ...)
+{
+    char dir[PATH_MAX];
+    if (get_appdata_dir(dir, sizeof(dir)) != 0) return;
+    char logdir[PATH_MAX];
+    snprintf(logdir, sizeof(logdir), "%s/logs", dir);
+    ensure_dir_tree(logdir);
+    char path[PATH_MAX + 32];
+    snprintf(path, sizeof(path), "%s/plugin.log", logdir);
+
+    char line[2048];
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    struct tm tm;
+    localtime_r(&ts.tv_sec, &tm);
+    int prefix = snprintf(line, sizeof(line), "[%04d-%02d-%02d %02d:%02d:%02d.%03d][%s] ", tm.tm_year + 1900, tm.tm_mon + 1,
+                          tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, (int)(ts.tv_nsec / 1000000), level ? level : "INFO");
+    if (prefix < 0) prefix = 0;
+    if ((size_t)prefix >= sizeof(line)) prefix = (int)sizeof(line) - 1;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line + prefix, sizeof(line) - (size_t)prefix, fmt, ap);
+    va_end(ap);
+    size_t len = strlen(line);
+    if (len + 2 < sizeof(line)) {
+        line[len++] = '\n';
+        line[len] = '\0';
+    }
+    FILE* f = fopen(path, "ab");
+    if (f) {
+        fwrite(line, 1, len, f);
+        fclose(f);
+    }
+}
+#endif
