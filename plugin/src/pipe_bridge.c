@@ -380,6 +380,7 @@ void pipe_bridge_send(const char* line)
 }
 #else /* POSIX: Unix domain socket server */
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
 #include <sys/socket.h>
@@ -450,15 +451,22 @@ static void* reader_thread(void* param)
             usleep(100 * 1000);
             continue;
         }
+        fcntl(cfd, F_SETFD, FD_CLOEXEC);
         /* Only peers running as the same user may connect (0600 socket + SO_PEERCRED). */
         struct ucred cred;
         socklen_t clen = sizeof(cred);
-        if (getsockopt(cfd, SOL_SOCKET, SO_PEERCRED, &cred, &clen) != 0 || cred.uid != getuid()) {
+        if (getsockopt(cfd, SOL_SOCKET, SO_PEERCRED, &cred, &clen) != 0 || cred.uid != geteuid()) {
             plugin_log("WARN", "socket peer rejected uid=%d", (int)(getsockopt(cfd, SOL_SOCKET, SO_PEERCRED, &cred, &clen) == 0 ? cred.uid : (uid_t)-1));
             close(cfd);
             continue;
         }
         pthread_mutex_lock(&g_lock);
+        if (g_connected || g_client_fd >= 0) {
+            pthread_mutex_unlock(&g_lock);
+            plugin_log("WARN", "socket rejected additional client (already connected)");
+            close(cfd);
+            continue;
+        }
         g_client_fd = cfd;
         g_gen++;
         g_connected = 1;
@@ -544,10 +552,22 @@ static void* writer_thread(void* param)
         if (!n) continue;
         int ok = (fd >= 0);
         size_t done = 0;
+        struct timespec ts_start;
+        clock_gettime(CLOCK_MONOTONIC, &ts_start);
         while (ok && done < n->len) {
-            ssize_t w = send(fd, n->line + done, n->len - done, MSG_NOSIGNAL);
+            ssize_t w = send(fd, n->line + done, n->len - done, MSG_NOSIGNAL | MSG_DONTWAIT);
             if (w < 0) {
                 if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    struct timespec ts_now;
+                    clock_gettime(CLOCK_MONOTONIC, &ts_now);
+                    long elapsed = (ts_now.tv_sec - ts_start.tv_sec) * 1000L + (ts_now.tv_nsec - ts_start.tv_nsec) / 1000000L;
+                    if (elapsed >= 5000) { ok = 0; break; }
+                    struct pollfd wp;
+                    wp.fd = fd; wp.events = POLLOUT; wp.revents = 0;
+                    poll(&wp, 1, 200);
+                    continue;
+                }
                 ok = 0;
                 break;
             }
@@ -572,15 +592,72 @@ static void* writer_thread(void* param)
     return NULL;
 }
 
+/* Validate the socket directory and remove only a stale socket owned by us. */
+static int prepare_socket_path(const char* pipeName)
+{
+    char dirbuf[512];
+    int dn = snprintf(dirbuf, sizeof(dirbuf), "%s", pipeName);
+    if (dn <= 0 || (size_t)dn >= sizeof(dirbuf)) return -1;
+    char* slash = strrchr(dirbuf, '/');
+    if (!slash) return -1;
+    *slash = '\0';
+    struct stat dst;
+    if (lstat(dirbuf, &dst) != 0) {
+        if (mkdir(dirbuf, 0700) != 0) {
+            plugin_log("ERROR", "socket dir create failed path=%s errno=%d", dirbuf, errno);
+            return -1;
+        }
+        dst.st_uid = geteuid();
+        dst.st_mode = S_IFDIR | 0700;
+    } else {
+        if (!S_ISDIR(dst.st_mode) || S_ISLNK(dst.st_mode)) {
+            plugin_log("ERROR", "socket dir is not a real directory path=%s", dirbuf);
+            return -1;
+        }
+        if (dst.st_uid != geteuid()) {
+            plugin_log("ERROR", "socket dir owner mismatch path=%s uid=%lu", dirbuf, (unsigned long)dst.st_uid);
+            return -1;
+        }
+    }
+    if ((dst.st_mode & 0077) != 0 && chmod(dirbuf, 0700) != 0) {
+        plugin_log("ERROR", "socket dir chmod failed path=%s errno=%d", dirbuf, errno);
+        return -1;
+    }
+    struct stat st;
+    if (lstat(pipeName, &st) == 0) {
+        if (!S_ISSOCK(st.st_mode) || st.st_uid != geteuid()) {
+            plugin_log("ERROR", "stale path is not a socket owned by us path=%s", pipeName);
+            return -1;
+        }
+        int probe = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (probe >= 0) {
+            struct sockaddr_un pa;
+            memset(&pa, 0, sizeof(pa));
+            pa.sun_family = AF_UNIX;
+            strncpy(pa.sun_path, pipeName, sizeof(pa.sun_path) - 1);
+            int alive = (connect(probe, (struct sockaddr*)&pa, sizeof(pa)) == 0);
+            close(probe);
+            if (alive) {
+                plugin_log("ERROR", "socket already has an active listener path=%s", pipeName);
+                return -1;
+            }
+        }
+        if (unlink(pipeName) != 0 && errno != ENOENT) {
+            plugin_log("ERROR", "stale socket remove failed path=%s errno=%d", pipeName, errno);
+            return -1;
+        }
+    }
+    return 0;
+}
+
 int pipe_bridge_start(const char* pipeName, pipe_line_cb on_line, pipe_conn_cb on_conn)
 {
     if (!pipeName || !*pipeName) return -1;
     if (g_inited) return 0;
     if (strlen(pipeName) >= sizeof(((struct sockaddr_un*)0)->sun_path)) return -1;
-    pthread_mutex_init(&g_lock, NULL);
-    pthread_cond_init(&g_cond, NULL);
+    if (strlen(pipeName) >= sizeof(g_pipe_name)) return -1;
+    if (prepare_socket_path(pipeName) != 0) return -1;
     snprintf(g_pipe_name, sizeof(g_pipe_name), "%s", pipeName);
-    unlink(g_pipe_name);
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) {
         plugin_log("ERROR", "socket create failed errno=%d", errno);
@@ -609,7 +686,9 @@ int pipe_bridge_start(const char* pipeName, pipe_line_cb on_line, pipe_conn_cb o
     g_qcount = 0;
     g_connected = 0;
     g_client_fd = -1;
-    g_running = 1;
+    g_reader_started = 0;
+    g_writer_started = 0;
+    __atomic_store_n(&g_running, 1, __ATOMIC_SEQ_CST);
     g_inited = 1;
     if (pthread_create(&g_reader, NULL, reader_thread, NULL) != 0) {
         pipe_bridge_stop();
@@ -659,8 +738,6 @@ void pipe_bridge_stop(void)
         free(n);
         n = next;
     }
-    pthread_cond_destroy(&g_cond);
-    pthread_mutex_destroy(&g_lock);
     g_inited = 0;
 }
 

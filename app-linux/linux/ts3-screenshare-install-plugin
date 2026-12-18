@@ -1,14 +1,110 @@
 #!/bin/sh
-# 把 TS3 ScreenShare 插件安装到当前用户的 TeamSpeak 3 客户端插件目录
-set -e
-SRC="/opt/TS3ScreenShare/plugins/libTS3ScreenShare_linux64.so"
-DEST_DIR="${HOME}/.ts3client/plugins"
-if [ ! -f "$SRC" ]; then
-  echo "找不到插件文件: $SRC（请先安装 ts3-screenshare 软件包）" >&2
+# Install / upgrade / repair the TS3 ScreenShare plugin for the current user.
+set -eu
+
+GUI=0
+[ "${1:-}" = "--gui" ] && GUI=1
+
+say() {
+  if [ "$GUI" = 1 ] && command -v zenity >/dev/null 2>&1; then
+    zenity --info --title="TS3 ScreenShare" --text="$(printf '%b' "$*")" 2>/dev/null || printf '%b\n' "$*"
+  elif [ "$GUI" = 1 ] && command -v kdialog >/dev/null 2>&1; then
+    kdialog --title "TS3 ScreenShare" --msgbox "$(printf '%b' "$*")" 2>/dev/null || printf '%b\n' "$*"
+  else
+    printf '%b\n' "$*"
+  fi
+}
+fail() {
+  if [ "$GUI" = 1 ] && command -v zenity >/dev/null 2>&1; then
+    zenity --error --title="TS3 ScreenShare" --text="$(printf '%b' "$*")" 2>/dev/null || printf '错误：%s\n' "$*" >&2
+  elif [ "$GUI" = 1 ] && command -v kdialog >/dev/null 2>&1; then
+    kdialog --title "TS3 ScreenShare" --error "$(printf '%b' "$*")" 2>/dev/null || printf '错误：%s\n' "$*" >&2
+  else
+    printf '错误：%s\n' "$*" >&2
+  fi
   exit 1
+}
+
+if [ "$(id -u)" -eq 0 ]; then
+  fail "请不要使用 root 或 sudo 运行本脚本。插件必须安装到实际运行 TeamSpeak 3 的普通用户目录（当前为 /root 不是用户主目录）。请切换到你的桌面用户后重新运行。"
 fi
-mkdir -p "$DEST_DIR"
-cp -f "$SRC" "$DEST_DIR/libTS3ScreenShare_linux64.so"
-chmod 644 "$DEST_DIR/libTS3ScreenShare_linux64.so"
-echo "已安装插件: $DEST_DIR/libTS3ScreenShare_linux64.so"
-echo "请重启 TeamSpeak 3 客户端（或重新加载插件）后，在 设置 → 插件 中确认 TS3 ScreenShare 已启用。"
+
+SRC="/opt/TS3ScreenShare/plugins/libTS3ScreenShare_linux64.so"
+ICON_SRC="/opt/TS3ScreenShare/icons"
+DEST_DIR="${TS3_PLUGINS_DIR:-$HOME/.ts3client/plugins}"
+DEST="$DEST_DIR/libTS3ScreenShare_linux64.so"
+ICON_DEST="$DEST_DIR/TS3ScreenShare_linux64"
+BACKUP_ROOT="$HOME/.ts3client/TS3ScreenShare-backups"
+
+[ -f "$SRC" ] || fail "找不到系统插件文件：$SRC。请先安装或重新安装 ts3-screenshare 软件包（sudo apt install --reinstall ./ts3-screenshare_1.2.3-1_amd64.deb）。"
+
+# Refuse to replace a shared library that the running TS3 client has mapped.
+if ps -u "$(id -u)" -o pid=,comm=,args= 2>/dev/null | awk -v self="$$" '{ if ($1 != self && ($2 ~ /^ts3client/ || $0 ~ /ts3client_runscript\.sh/)) found=1 } END { exit !found }'; then
+  fail "检测到当前用户正在运行 TeamSpeak 3 客户端。请先完全退出 TeamSpeak 3（包括系统托盘中的进程）后再安装或升级插件，以免替换正在加载的共享库。"
+fi
+
+umask 022
+mkdir -p "$DEST_DIR" "$ICON_DEST" || fail "无法创建插件目录 $DEST_DIR"
+
+STAMP="$(date +%Y%m%d-%H%M%S)-$$"
+BACKUP="$BACKUP_ROOT/$STAMP"
+HAD_OLD=0
+if [ -f "$DEST" ]; then
+  mkdir -p "$BACKUP" || fail "无法创建备份目录 $BACKUP"
+  cp -p "$DEST" "$BACKUP/libTS3ScreenShare_linux64.so" || fail "备份旧插件失败"
+  HAD_OLD=1
+fi
+if [ -f "$ICON_DEST/cast.png" ] && [ -f "$ICON_DEST/live.png" ]; then
+  mkdir -p "$BACKUP/icons"
+  cp -p "$ICON_DEST/cast.png" "$ICON_DEST/live.png" "$BACKUP/icons/" || fail "备份旧图标失败"
+fi
+
+TMP_SO=""
+TMP_CAST=""
+TMP_LIVE=""
+cleanup() {
+  if [ -n "$TMP_SO" ]; then rm -f "$TMP_SO"; fi
+  if [ -n "$TMP_CAST" ]; then rm -f "$TMP_CAST"; fi
+  if [ -n "$TMP_LIVE" ]; then rm -f "$TMP_LIVE"; fi
+}
+rollback() {
+  if [ "$HAD_OLD" = 1 ] && [ -f "$BACKUP/libTS3ScreenShare_linux64.so" ]; then
+    cp -p "$BACKUP/libTS3ScreenShare_linux64.so" "$DEST" 2>/dev/null || true
+  else
+    rm -f "$DEST" 2>/dev/null || true
+  fi
+  if [ -d "$BACKUP/icons" ]; then
+    cp -p "$BACKUP/icons/cast.png" "$ICON_DEST/cast.png" 2>/dev/null || true
+    cp -p "$BACKUP/icons/live.png" "$ICON_DEST/live.png" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
+
+TMP_SO="$(mktemp "$DEST_DIR/.libTS3ScreenShare_linux64.so.XXXXXX")" || fail "无法在插件目录创建临时文件"
+cp "$SRC" "$TMP_SO" || { rollback; fail "复制插件到临时文件失败"; }
+chmod 644 "$TMP_SO" || { rollback; fail "设置插件权限失败"; }
+cmp -s "$SRC" "$TMP_SO" || { rollback; fail "临时插件文件校验失败"; }
+
+if [ -f "$ICON_SRC/cast.png" ] && [ -f "$ICON_SRC/live.png" ]; then
+  TMP_CAST="$(mktemp "$ICON_DEST/.cast.png.XXXXXX")" || { rollback; fail "无法创建图标临时文件"; }
+  TMP_LIVE="$(mktemp "$ICON_DEST/.live.png.XXXXXX")" || { rollback; fail "无法创建图标临时文件"; }
+  cp "$ICON_SRC/cast.png" "$TMP_CAST" && chmod 644 "$TMP_CAST" && cmp -s "$ICON_SRC/cast.png" "$TMP_CAST" || { rollback; fail "图标 cast.png 校验失败"; }
+  cp "$ICON_SRC/live.png" "$TMP_LIVE" && chmod 644 "$TMP_LIVE" && cmp -s "$ICON_SRC/live.png" "$TMP_LIVE" || { rollback; fail "图标 live.png 校验失败"; }
+  mv -f "$TMP_CAST" "$ICON_DEST/cast.png" || { rollback; fail "安装 cast.png 失败"; }
+  mv -f "$TMP_LIVE" "$ICON_DEST/live.png" || { rollback; fail "安装 live.png 失败"; }
+  TMP_CAST=""; TMP_LIVE=""
+fi
+mv -f "$TMP_SO" "$DEST" || { rollback; fail "原子替换插件失败"; }
+TMP_SO=""
+
+# Keep the five most recent backups only.
+if [ -d "$BACKUP_ROOT" ]; then
+  ls -1dt "$BACKUP_ROOT"/* 2>/dev/null | tail -n +6 | while IFS= read -r old; do rm -rf "$old"; done
+fi
+
+if [ "$HAD_OLD" = 1 ]; then
+  VERDICT="已升级/修复插件"
+else
+  VERDICT="已安装插件"
+fi
+say "$VERDICT：$DEST\n图标目录：$ICON_DEST\n旧版本备份：${BACKUP}\n\n请启动（或重启）TeamSpeak 3 客户端，在 设置 → 插件 中确认 TS3 ScreenShare 已加载；之后可在 菜单 Plugins → TS3 ScreenShare 使用。"

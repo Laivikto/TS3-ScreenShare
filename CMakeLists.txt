@@ -1,5 +1,5 @@
-cmake_minimum_required(VERSION 3.24)
-project(TS3ScreenShare VERSION 1.2.0 LANGUAGES C)
+cmake_minimum_required(VERSION 3.16)
+project(TS3ScreenShare VERSION 1.2.3 LANGUAGES C)
 
 # TS3-ScreenShare V1.0 顶层构建脚本
 # 仅负责 TS3 客户端插件 DLL；独立辅助程序 ScreenShare.exe 由 .NET 8 (app/) 构建。

@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const logger = require('./logger');
 
-const VERSION = '1.2.2';
+const VERSION = '1.2.3';
 const ALLOWED_KEYS = ['quality', 'custom', 'shareAudio', 'stunServers', 'connectTimeoutSec', 'maxViewers', 'autoAccept', 'locale', 'theme'];
 const LEGACY_KEYS = ['turnUrl', 'turnUser', 'turnPass', 'signalMode', 'signalUrl', 'allowP2P'];
 const STUN_URL_RE = /^stuns?:[a-z0-9.\-\[\]:]+$/i;

@@ -613,11 +613,17 @@ void plugin_log(const char* level, const char* fmt, ...)
 {
     char dir[PATH_MAX];
     if (get_appdata_dir(dir, sizeof(dir)) != 0) return;
-    char logdir[PATH_MAX];
-    snprintf(logdir, sizeof(logdir), "%s/logs", dir);
+    char logdir[PATH_MAX + 16];
+    size_t dirlen = strlen(dir);
+    if (dirlen + 6 > sizeof(logdir)) return;
+    memcpy(logdir, dir, dirlen);
+    memcpy(logdir + dirlen, "/logs", 6);
     ensure_dir_tree(logdir);
-    char path[PATH_MAX + 32];
-    snprintf(path, sizeof(path), "%s/plugin.log", logdir);
+    char path[PATH_MAX * 2 + 64];
+    size_t loglen = strlen(logdir);
+    if (loglen + 12 > sizeof(path)) return;
+    memcpy(path, logdir, loglen);
+    memcpy(path + loglen, "/plugin.log", 12);
 
     char line[2048];
     struct timespec ts;

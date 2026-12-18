@@ -37,7 +37,7 @@
 #define TS3SS_EXPORT __attribute__((visibility("default")))
 #endif
 #define TS3SS_NAME "TS3 ScreenShare"
-#define TS3SS_VERSION "1.2.2"
+#define TS3SS_VERSION "1.2.3"
 #define TS3SS_AUTHOR "TS3-ScreenShare Project"
 #define TS3SS_DESCRIPTION "为 TeamSpeak 3 提供实时屏幕共享和多人观看功能（支持免后台 TS3 信令）。"
 #define TS3SS_API_VERSION 26
@@ -75,6 +75,7 @@ static HINSTANCE        g_hmodule = NULL;
 #include <fcntl.h>
 #include <limits.h>
 #include <spawn.h>
+#include <errno.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 extern char** environ;
@@ -82,6 +83,7 @@ extern char** environ;
 static struct TS3Functions ts3Functions;
 static char*            pluginID = NULL;
 static CRITICAL_SECTION g_lock;
+static CRITICAL_SECTION g_helper_lock;
 static int              g_inited = 0;
 
 static char             g_pipe_name_u8[600];
@@ -561,16 +563,18 @@ static int find_helper_exe(void)
 
 static void ensure_helper(void)
 {
-    if (!g_inited) return;
+    EnterCriticalSection(&g_helper_lock);
+    if (!g_inited) { LeaveCriticalSection(&g_helper_lock); return; }
     if (g_helper_proc) {
         DWORD r = WaitForSingleObject(g_helper_proc, 0);
-        if (r == WAIT_TIMEOUT) return; /* 仍在运行 */
+        if (r == WAIT_TIMEOUT) { LeaveCriticalSection(&g_helper_lock); return; } /* 仍在运行 */
         CloseHandle(g_helper_proc);
         g_helper_proc = NULL;
         g_helper_pid  = 0;
     }
     if (g_helper_exe_w[0] == L'\0' && !find_helper_exe()) {
         LOGE("找不到辅助程序 ScreenShare.exe（应位于 <插件目录>\\TS3ScreenShare\\ScreenShare.exe）");
+        LeaveCriticalSection(&g_helper_lock);
         return;
     }
     wchar_t cmd[MAX_PATH * 4];
@@ -594,6 +598,7 @@ static void ensure_helper(void)
     } else {
         LOGE("启动辅助程序失败 error=%lu exe=%ls", (unsigned long)GetLastError(), g_helper_exe_w);
     }
+    LeaveCriticalSection(&g_helper_lock);
 }
 #else /* POSIX */
 static int find_helper_exe(void)
@@ -605,46 +610,52 @@ static int find_helper_exe(void)
             char* slash = strrchr(resolved, '/');
             if (slash) {
                 *slash = '\0';
-                char cand[PATH_MAX];
-                snprintf(cand, sizeof(cand), "%s/TS3ScreenShare/screenshare", resolved);
-                if (access(cand, X_OK) == 0) {
-                    snprintf(g_helper_exe, sizeof(g_helper_exe), "%s", cand);
-                    return 1;
+                char cand[PATH_MAX + 64];
+                int cn = snprintf(cand, sizeof(cand), "%s/TS3ScreenShare/screenshare", resolved);
+                if (cn > 0 && (size_t)cn < sizeof(cand) && access(cand, X_OK) == 0) {
+                    size_t cl = strlen(cand);
+                    if (cl < sizeof(g_helper_exe)) {
+                        memcpy(g_helper_exe, cand, cl + 1);
+                        return 1;
+                    }
                 }
             }
         }
     }
     const char* env = getenv("TS3SS_APP_PATH");
     if (env && *env && access(env, X_OK) == 0) {
-        snprintf(g_helper_exe, sizeof(g_helper_exe), "%s", env);
-        return 1;
+        int en = snprintf(g_helper_exe, sizeof(g_helper_exe), "%s", env);
+        if (en > 0 && (size_t)en < sizeof(g_helper_exe)) return 1;
     }
     if (access("/opt/TS3ScreenShare/screenshare", X_OK) == 0) {
-        snprintf(g_helper_exe, sizeof(g_helper_exe), "%s", "/opt/TS3ScreenShare/screenshare");
-        return 1;
+        int an = snprintf(g_helper_exe, sizeof(g_helper_exe), "%s", "/opt/TS3ScreenShare/screenshare");
+        if (an > 0 && (size_t)an < sizeof(g_helper_exe)) return 1;
     }
     return 0;
 }
 
 static void ensure_helper(void)
 {
-    if (!g_inited) return;
+    EnterCriticalSection(&g_helper_lock);
+    if (!g_inited) { LeaveCriticalSection(&g_helper_lock); return; }
     if (g_helper_pid > 0) {
         int status = 0;
         pid_t r = waitpid(g_helper_pid, &status, WNOHANG);
-        if (r == 0) return; /* still running */
+        if (r == 0) { LeaveCriticalSection(&g_helper_lock); return; } /* still running */
         g_helper_pid = 0;
     }
     if (g_helper_exe[0] == '\0' && !find_helper_exe()) {
         LOGE("找不到辅助程序 screenshare（应位于 <插件目录>/TS3ScreenShare/screenshare，或设置 TS3SS_APP_PATH）");
+        LeaveCriticalSection(&g_helper_lock);
         return;
     }
     char pidStr[32];
-    snprintf(pidStr, sizeof(pidStr), "%lu", (unsigned long)GetCurrentProcessId());
+    int pn = snprintf(pidStr, sizeof(pidStr), "%lu", (unsigned long)GetCurrentProcessId());
+    if (pn <= 0 || (size_t)pn >= sizeof(pidStr)) { LeaveCriticalSection(&g_helper_lock); return; }
     char* argv[] = { g_helper_exe, "--pipe", g_pipe_name_u8, "--ts3pid", pidStr, "--background", NULL };
     char* argv_root[] = { g_helper_exe, "--no-sandbox", "--pipe", g_pipe_name_u8, "--ts3pid", pidStr, "--background", NULL };
     posix_spawn_file_actions_t fa;
-    posix_spawn_file_actions_init(&fa);
+    if (posix_spawn_file_actions_init(&fa) != 0) { LeaveCriticalSection(&g_helper_lock); return; }
     posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
     posix_spawn_file_actions_addopen(&fa, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
     posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
@@ -658,6 +669,7 @@ static void ensure_helper(void)
     } else {
         LOGE("启动辅助程序失败 rc=%d exe=%s", rc, g_helper_exe);
     }
+    LeaveCriticalSection(&g_helper_lock);
 }
 #endif
 
@@ -2926,6 +2938,7 @@ TS3SS_EXPORT int ts3plugin_init(void)
     trace_dbg("init:start");
     if (g_inited) return 0;
     InitializeCriticalSection(&g_lock);
+    InitializeCriticalSection(&g_helper_lock);
     memset(g_conns, 0, sizeof(g_conns));
     memset(g_shares, 0, sizeof(g_shares));
     memset(g_pending_reqs, 0, sizeof(g_pending_reqs));
@@ -2964,6 +2977,8 @@ TS3SS_EXPORT int ts3plugin_init(void)
         LOGE("初始化本地管道失败 error=%lu", (unsigned long)GetLastError());
         g_inited = 0;
         InterlockedExchange(&g_running, 0);
+        DeleteCriticalSection(&g_helper_lock);
+        DeleteCriticalSection(&g_lock);
         return 1;
     }
     g_ticker_thread = CreateThread(NULL, 0, ticker_thread, NULL, 0, NULL);
@@ -2977,10 +2992,37 @@ TS3SS_EXPORT int ts3plugin_init(void)
     unsigned long pid = GetCurrentProcessId();
     /* 每个用户的私有目录 + 按 TS3 进程 PID 区分的 Unix Socket，支持多开 */
     char dir[128];
-    snprintf(dir, sizeof(dir), "/tmp/ts3ss-%lu", (unsigned long)getuid());
-    mkdir(dir, 0700);
-    chmod(dir, 0700);
-    snprintf(g_pipe_name_u8, sizeof(g_pipe_name_u8), "%s/s-%lu.sock", dir, pid);
+    int dn = snprintf(dir, sizeof(dir), "/tmp/ts3ss-%lu", (unsigned long)getuid());
+    if (dn <= 0 || (size_t)dn >= sizeof(dir)) {
+        DeleteCriticalSection(&g_helper_lock);
+        DeleteCriticalSection(&g_lock);
+        return 1;
+    }
+    if (mkdir(dir, 0700) != 0 && errno != EEXIST) {
+        LOGE("创建 Socket 目录失败 path=%s errno=%d", dir, errno);
+        DeleteCriticalSection(&g_helper_lock);
+        DeleteCriticalSection(&g_lock);
+        return 1;
+    }
+    struct stat dst;
+    if (lstat(dir, &dst) != 0 || !S_ISDIR(dst.st_mode) || S_ISLNK(dst.st_mode) || dst.st_uid != geteuid()) {
+        LOGE("Socket 目录不安全或属主不匹配 path=%s", dir);
+        DeleteCriticalSection(&g_helper_lock);
+        DeleteCriticalSection(&g_lock);
+        return 1;
+    }
+    if ((dst.st_mode & 0077) != 0 && chmod(dir, 0700) != 0) {
+        LOGE("Socket 目录权限修复失败 path=%s errno=%d", dir, errno);
+        DeleteCriticalSection(&g_helper_lock);
+        DeleteCriticalSection(&g_lock);
+        return 1;
+    }
+    int sn = snprintf(g_pipe_name_u8, sizeof(g_pipe_name_u8), "%s/s-%lu.sock", dir, pid);
+    if (sn <= 0 || (size_t)sn >= sizeof(g_pipe_name_u8)) {
+        DeleteCriticalSection(&g_helper_lock);
+        DeleteCriticalSection(&g_lock);
+        return 1;
+    }
     find_helper_exe();
     trace_dbg("init:helper_resolved");
 
@@ -2991,6 +3033,8 @@ TS3SS_EXPORT int ts3plugin_init(void)
         LOGE("初始化本地 Socket 失败 path=%s", g_pipe_name_u8);
         g_inited = 0;
         InterlockedExchange(&g_running, 0);
+        DeleteCriticalSection(&g_helper_lock);
+        DeleteCriticalSection(&g_lock);
         return 1;
     }
     if (pthread_create(&g_ticker_thread, NULL, ticker_thread, NULL) != 0) {
@@ -2998,6 +3042,8 @@ TS3SS_EXPORT int ts3plugin_init(void)
         pipe_bridge_stop();
         g_inited = 0;
         InterlockedExchange(&g_running, 0);
+        DeleteCriticalSection(&g_helper_lock);
+        DeleteCriticalSection(&g_lock);
         return 1;
     }
     g_ticker_started = 1;
@@ -3026,6 +3072,7 @@ TS3SS_EXPORT void ts3plugin_shutdown(void)
     }
     /* 通知辅助程序立即停止采集/连接并退出 */
     pipe_bridge_send("{\"type\":\"shutdown\"}");
+    EnterCriticalSection(&g_helper_lock);
     if (g_helper_proc) {
         if (WaitForSingleObject(g_helper_proc, 2500) == WAIT_TIMEOUT) {
             TerminateProcess(g_helper_proc, 0);
@@ -3035,6 +3082,7 @@ TS3SS_EXPORT void ts3plugin_shutdown(void)
         g_helper_proc = NULL;
         g_helper_pid = 0;
     }
+    LeaveCriticalSection(&g_helper_lock);
     pipe_bridge_stop();
     if (g_stop_event) {
         CloseHandle(g_stop_event);
@@ -3050,6 +3098,7 @@ TS3SS_EXPORT void ts3plugin_shutdown(void)
     }
     /* 通知辅助程序立即停止采集/连接并退出 */
     pipe_bridge_send("{\"type\":\"shutdown\"}");
+    EnterCriticalSection(&g_helper_lock);
     if (g_helper_pid > 0) {
         int exited = 0, st = 0;
         for (int i = 0; i < 50; ++i) {
@@ -3071,6 +3120,7 @@ TS3SS_EXPORT void ts3plugin_shutdown(void)
         }
         g_helper_pid = 0;
     }
+    LeaveCriticalSection(&g_helper_lock);
     pipe_bridge_stop();
 #endif
     for (int i = 0; i < MAX_PENDING_CMDS; ++i) {
@@ -3090,6 +3140,7 @@ TS3SS_EXPORT void ts3plugin_shutdown(void)
     g_ownActive = 0;
     free(pluginID);
     pluginID = NULL;
+    DeleteCriticalSection(&g_helper_lock);
     DeleteCriticalSection(&g_lock);
     LOGI("插件已卸载");
 }

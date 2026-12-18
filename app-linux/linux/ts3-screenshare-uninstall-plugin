@@ -1,12 +1,55 @@
 #!/bin/sh
-# 从当前用户的 TeamSpeak 3 客户端插件目录移除 TS3 ScreenShare 插件
-set -e
-DEST_DIR="${HOME}/.ts3client/plugins"
-DEST="$DEST_DIR/libTS3ScreenShare_linux64.so"
-if [ -f "$DEST" ]; then
-  rm -f "$DEST"
-  echo "已移除插件: $DEST"
-else
-  echo "未找到插件: $DEST（可能已移除）"
+# Remove the TS3 ScreenShare plugin from the current user's TS3 plugin directory.
+# Configuration, logs and backups are intentionally preserved.
+set -eu
+
+GUI=0
+[ "${1:-}" = "--gui" ] && GUI=1
+
+say() {
+  if [ "$GUI" = 1 ] && command -v zenity >/dev/null 2>&1; then
+    zenity --info --title="TS3 ScreenShare" --text="$(printf '%b' "$*")" 2>/dev/null || printf '%b\n' "$*"
+  elif [ "$GUI" = 1 ] && command -v kdialog >/dev/null 2>&1; then
+    kdialog --title "TS3 ScreenShare" --msgbox "$(printf '%b' "$*")" 2>/dev/null || printf '%b\n' "$*"
+  else
+    printf '%b\n' "$*"
+  fi
+}
+fail() {
+  if [ "$GUI" = 1 ] && command -v zenity >/dev/null 2>&1; then
+    zenity --error --title="TS3 ScreenShare" --text="$(printf '%b' "$*")" 2>/dev/null || printf '错误：%s\n' "$*" >&2
+  elif [ "$GUI" = 1 ] && command -v kdialog >/dev/null 2>&1; then
+    kdialog --title "TS3 ScreenShare" --error "$(printf '%b' "$*")" 2>/dev/null || printf '错误：%s\n' "$*" >&2
+  else
+    printf '错误：%s\n' "$*" >&2
+  fi
+  exit 1
+}
+
+if [ "$(id -u)" -eq 0 ]; then
+  fail "请不要使用 root 或 sudo 运行本脚本。插件位于运行 TeamSpeak 3 的普通用户主目录中。"
 fi
-echo "请重启 TeamSpeak 3 客户端。"
+
+DEST_DIR="${TS3_PLUGINS_DIR:-$HOME/.ts3client/plugins}"
+DEST="$DEST_DIR/libTS3ScreenShare_linux64.so"
+ICON_DEST="$DEST_DIR/TS3ScreenShare_linux64"
+
+if ps -u "$(id -u)" -o pid=,comm=,args= 2>/dev/null | awk -v self="$$" '{ if ($1 != self && ($2 ~ /^ts3client/ || $0 ~ /ts3client_runscript\.sh/)) found=1 } END { exit !found }'; then
+  fail "检测到当前用户正在运行 TeamSpeak 3 客户端。请先完全退出 TeamSpeak 3 后再卸载插件。"
+fi
+
+REMOVED=0
+if [ -f "$DEST" ]; then
+  rm -f "$DEST" || fail "无法删除 $DEST"
+  REMOVED=1
+fi
+if [ -f "$ICON_DEST/cast.png" ]; then rm -f "$ICON_DEST/cast.png" || fail "无法删除 cast.png"; REMOVED=1; fi
+if [ -f "$ICON_DEST/live.png" ]; then rm -f "$ICON_DEST/live.png" || fail "无法删除 live.png"; REMOVED=1; fi
+rmdir "$ICON_DEST" 2>/dev/null || true
+
+if [ "$REMOVED" = 1 ]; then
+  say "已从当前用户目录移除 TS3 ScreenShare 插件与图标。\n已保留你的配置（~/.config/TS3ScreenShare）、日志与备份（~/.ts3client/TS3ScreenShare-backups）。\n其他 TS3 插件未受影响。"
+else
+  say "当前用户目录中未找到 TS3 ScreenShare 插件（可能已卸载）。"
+fi
+say "如需彻底清除用户数据，可在确认后手动删除：\n~/.config/TS3ScreenShare\n~/.cache/TS3ScreenShare\n~/.config/ts3-screenshare\n~/.ts3client/TS3ScreenShare-backups"

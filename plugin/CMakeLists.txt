@@ -1,6 +1,11 @@
-set(TS3SDK_DIR "${CMAKE_SOURCE_DIR}/third_party/ts3sdk")
+set(TS3SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/ts3sdk" CACHE PATH "TeamSpeak 3 plugin SDK path")
+if(NOT EXISTS "${TS3SDK_DIR}/include/ts3_functions.h" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/ts3sdk/include/ts3_functions.h")
+    set(TS3SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/ts3sdk")
+endif()
 if(NOT EXISTS "${TS3SDK_DIR}/include/ts3_functions.h")
-    message(FATAL_ERROR "未找到 TeamSpeak 3 插件 SDK：${TS3SDK_DIR}（请先运行 scripts/setup.ps1 或手动克隆 teamspeak/ts3client-pluginsdk）")
+    message(FATAL_ERROR "未找到 TeamSpeak 3 插件 SDK：${TS3SDK_DIR}\n"
+        "在仓库根目录执行：git clone https://github.com/teamspeak/ts3client-pluginsdk third_party/ts3sdk\n"
+        "然后重新配置：cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release")
 endif()
 
 if(WIN32)
@@ -54,7 +59,7 @@ else()
 
     target_compile_features(TS3ScreenShare_linux64 PRIVATE c_std_11)
     target_compile_options(TS3ScreenShare_linux64 PRIVATE
-        -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -O2 -fvisibility=hidden
+        -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -Wformat=2 -Wformat-truncation=2 -O2 -fvisibility=hidden
     )
     target_link_libraries(TS3ScreenShare_linux64 PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 

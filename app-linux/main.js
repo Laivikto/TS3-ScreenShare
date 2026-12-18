@@ -11,11 +11,10 @@ const { pathToFileURL } = require('url');
 const logger = require('./lib/logger');
 const { HostConfig, VERSION } = require('./lib/config');
 const { PipeClient } = require('./lib/pipe-client');
+const {
+  RELAY_URL, RELAY_BASE_PATH, RELAY_KEY_RE, isPortalUrl, isPortalPageUrl, isPortalOrigin, parseRelayAddress
+} = require('./lib/relay-config');
 
-const RELAY_URL = 'https://laavikto.online/ts-share/';
-const RELAY_ORIGIN = 'https://laavikto.online';
-const RELAY_KEY_RE = /^[A-Za-z0-9_-]{32}$/;
-const RELAY_ADDRESS_RE = /^https:\/\/laavikto\.online\/ts-share\/#watch=[A-Za-z0-9_-]{32}$/;
 const LOCAL_URL = 'app://ts3ss/index.html';
 
 const APP_DIR = __dirname;
@@ -81,6 +80,9 @@ let preReady = [];
 let lastMinimizedSent = true;
 let playerPrevMaximized = false;
 let shutdownTimer = null;
+let pickerWin = null;
+let pickerCb = null;
+let pickerNative = new Map();
 
 // 主窗口消息发送（ready 前排队，对应 C# PostToJs）
 function postToJs(json) {
@@ -122,18 +124,35 @@ function postPipeStatus(connected) {
   postToJs('{"type":"pipe_status","connected":' + (connected ? 'true' : 'false') + '}');
 }
 
-function isLocalPage(raw) {
+function isLocalOrigin(raw) {
   try {
     const u = new URL(raw);
-    return u.protocol === 'app:' && u.host === 'ts3ss' && u.pathname === '/index.html';
+    return u.protocol === 'app:' && u.host === 'ts3ss' && u.port === '' &&
+      !u.username && !u.password && (u.pathname === '' || u.pathname === '/' || u.pathname === '/index.html') &&
+      !u.search && !u.hash;
   } catch (e) { return false; }
 }
 
-function isPortalUrl(raw) {
+function isLocalPage(raw) {
   try {
     const u = new URL(raw);
-    return u.protocol === 'https:' && u.host === 'laavikto.online' && u.port === '' && !u.username && !u.password;
+    return u.protocol === 'app:' && u.host === 'ts3ss' && u.port === '' &&
+      !u.username && !u.password && u.pathname === '/index.html' && !u.search && !u.hash;
   } catch (e) { return false; }
+}
+
+function isRelayShellUrl(raw) {
+  try {
+    const expected = pathToFileURL(path.join(APP_DIR, 'relay-shell.html')).toString();
+    return raw === expected;
+  } catch (e) { return false; }
+}
+
+function sanitizeLogText(text) {
+  return String(text || '')
+    .replace(/([?&#]watch=)[A-Za-z0-9_-]{8,}/g, '$1***')
+    .replace(/("key"\s*:\s*")[A-Za-z0-9_-]{8,}(")/g, '$1***$2')
+    .replace(/(#watch=)[A-Za-z0-9_-]{8,}/g, '$1***');
 }
 
 function closeRelayWindow() {
@@ -221,7 +240,11 @@ function forceExit() {
   closing = true;
   logger.info('页面请求退出/窗口关闭');
   closeRelayWindow();
+  closePickerWindow();
   if (shutdownTimer) { clearTimeout(shutdownTimer); shutdownTimer = null; }
+  if (discoverTimer) { clearTimeout(discoverTimer); discoverTimer = null; }
+  if (forcedReconnectTimer) { clearTimeout(forcedReconnectTimer); forcedReconnectTimer = null; }
+  releaseHelperLock();
   const finish = () => {
     if (closingNotified) return;
     closingNotified = true;
@@ -272,9 +295,10 @@ function handleWebMessage(raw) {
       break;
     case 'app_info': sendAppInfo(); break;
     case 'log': {
-      const level = typeof msg.level === 'string' ? msg.level : 'info';
+      const level = msg.level === 'error' ? 'error' : 'info';
       let text = typeof msg.msg === 'string' ? msg.msg : '';
       if (text.length > 2000) text = text.slice(0, 2000);
+      text = sanitizeLogText(text);
       if (level === 'error') logger.error('page: ' + text); else logger.info('page: ' + text);
       break;
     }
@@ -308,7 +332,11 @@ function handleWebMessage(raw) {
       forceExit();
       break;
     case 'open_relay': {
-      const relayK = (typeof msg.key === 'string' && msg.key) ? msg.key : null;
+      let relayK = null;
+      if (msg.key !== undefined && msg.key !== null && msg.key !== '') {
+        if (typeof msg.key !== 'string' || !RELAY_KEY_RE.test(msg.key)) { logger.info('拒绝格式非法的中转邀请参数'); break; }
+        relayK = msg.key;
+      }
       showRelayWindow(relayK);
       break;
     }
@@ -322,10 +350,8 @@ function handleWebMessage(raw) {
 // ---- 中转窗口（对应 C# RelayWindow） ----
 function guardRelayWebContents(wc) {
   const check = (event, url) => {
-    if (!isPortalUrl(url)) { event.preventDefault(); return; }
-    if (relayKey != null) {
-      try { if (new URL(url).pathname !== '/ts-share/') { event.preventDefault(); return; } } catch (e) { event.preventDefault(); }
-    }
+    if (!isPortalPageUrl(url)) { event.preventDefault(); return; }
+    if (relayKey != null && parseRelayAddress(url) !== relayKey) { event.preventDefault(); return; }
     // 导航开始：清空地址栏（对应 C# NavigationStarting）
     if (relayWin && !relayWin.isDestroyed() && relayKey == null) {
       relayWin.webContents.send('relay-address', '');
@@ -374,10 +400,8 @@ function showRelayWindow(key) {
     webPreferences.nodeIntegration = false;
     webPreferences.contextIsolation = true;
     webPreferences.sandbox = true;
-    if (!isPortalUrl(params.src)) { event.preventDefault(); return; }
-    if (key != null) {
-      try { if (new URL(params.src).pathname !== '/ts-share/') { event.preventDefault(); return; } } catch (e) { event.preventDefault(); }
-    }
+    if (!isPortalPageUrl(params.src)) { event.preventDefault(); return; }
+    if (key != null && parseRelayAddress(params.src) !== key) { event.preventDefault(); return; }
   });
   relayWin.webContents.on('did-attach-webview', (_event, wc) => {
     relayViewWC = wc;
@@ -404,11 +428,6 @@ function showRelayWindow(key) {
   relayWin.loadFile(path.join(APP_DIR, 'relay-shell.html')).catch((err) => logger.error('加载中转窗口失败: ' + (err && err.message)));
 }
 
-function isPortalPageUrl(raw) {
-  if (!isPortalUrl(raw)) return false;
-  try { return new URL(raw).pathname === '/ts-share/'; } catch (e) { return false; }
-}
-
 ipcMain.on('relay-home', (event) => {
   if (!relayWin || relayWin.isDestroyed() || event.sender !== relayWin.webContents) return;
   if (!relayViewWC || relayViewWC.isDestroyed()) return;
@@ -420,59 +439,228 @@ ipcMain.on('relay-message', (event, address) => {
   if (typeof address !== 'string' || address.length > 250) return;
   if (!isPortalPageUrl(relayViewWC.getURL())) return;
   if (relayKey != null) return; // 观看窗口中不接受地址回传
-  if (address !== '' && !RELAY_ADDRESS_RE.test(address)) return;
+  let key = '';
+  if (address !== '') {
+    const parsed = parseRelayAddress(address);
+    if (!parsed) return;
+    key = parsed;
+  }
   if (relayWin && !relayWin.isDestroyed()) relayWin.webContents.send('relay-address', address);
-  const key = address ? address.slice(-32) : '';
   postToJs('{"type":"cast_address","key":' + JSON.stringify(key) + '}');
 });
 
 // ---- 权限与屏幕共享 ----
-function setupSession() {
-  const ses = session.defaultSession;
-  // 注意：主进程是 Node 环境，new URL('app://ts3ss/x').origin 会得到 'null'（Node 不知道自定义 scheme 已注册为 standard），
-  // 因此这里用字符串前缀判断来源，不依赖 URL.origin。
-  const trustedUrl = (u) => { const s = String(u || ''); return s === 'app://ts3ss' || s.startsWith('app://ts3ss/') || s === 'https://laavikto.online' || s.startsWith('https://laavikto.online/'); };
-  ses.setPermissionRequestHandler((wc, permission, callback) => {
-    logger.info('权限请求 permission=' + permission);
-    const pageUrl = wc.getURL();
-    const allowed = ['fullscreen', 'clipboard-sanitized-write', 'clipboard-read', 'media', 'display-capture'];
-    if (permission === 'clipboard-sanitized-write') return callback(true);
-    if (trustedUrl(pageUrl) && allowed.includes(permission)) return callback(true);
-    if (permission === 'autoplay') return callback(true);
-    logger.info('权限被拒绝 permission=' + permission + ' url=' + pageUrl);
-    callback(false);
+function pickerFileUrl() {
+  return pathToFileURL(path.join(APP_DIR, 'picker.html')).toString();
+}
+
+function closePickerWindow() {
+  const cb = pickerCb;
+  pickerCb = null;
+  pickerNative = new Map();
+  const w = pickerWin;
+  pickerWin = null;
+  if (w && !w.isDestroyed()) { try { w.close(); } catch (e) { /* ignore */ } }
+  if (cb) { try { cb(null); } catch (e) { /* ignore */ } }
+}
+
+function settlePicker(source) {
+  const cb = pickerCb;
+  pickerCb = null;
+  pickerNative = new Map();
+  const w = pickerWin;
+  pickerWin = null;
+  if (w && !w.isDestroyed()) { try { w.close(); } catch (e) { /* ignore */ } }
+  if (cb) cb(source || null);
+}
+
+async function refreshPickerSources() {
+  const w = pickerWin;
+  if (!w || w.isDestroyed()) return;
+  const wc = w.webContents;
+  try {
+    // 低分辨率缩略图 + 全量返回（不截断为 16 项），由选择器界面滚动展示
+    const sources = await desktopCapturer.getSources({
+      types: ['screen', 'window'],
+      thumbnailSize: { width: 320, height: 180 },
+      fetchWindowIcons: true
+    });
+    if (!pickerWin || pickerWin.isDestroyed() || pickerWin.webContents !== wc) return;
+    const map = new Map();
+    const list = sources.map((s) => {
+      const id = String(s.id);
+      map.set(id, s);
+      const isScreen = id.startsWith('screen:');
+      return {
+        id,
+        name: String(s.name || id),
+        type: isScreen ? 'screen' : 'window',
+        thumbnail: (s.thumbnail && !s.thumbnail.isEmpty()) ? s.thumbnail.toDataURL() : '',
+        icon: (s.appIcon && !s.appIcon.isEmpty()) ? s.appIcon.toDataURL() : ''
+      };
+    }).sort((a, b) => (a.type === b.type ? 0 : (a.type === 'screen' ? -1 : 1)));
+    pickerNative = map;
+    wc.send('picker-sources', { sources: list });
+  } catch (err) {
+    logger.error('获取屏幕/窗口列表失败: ' + (err && err.message));
+    if (pickerWin && !pickerWin.isDestroyed() && pickerWin.webContents === wc) {
+      wc.send('picker-sources', { sources: [], error: '无法读取屏幕/窗口列表，请重试或检查桌面环境权限。' });
+    }
+  }
+}
+
+function showPickerWindow() {
+  if (pickerWin && !pickerWin.isDestroyed()) {
+    if (pickerWin.isMinimized()) pickerWin.restore();
+    pickerWin.show();
+    pickerWin.focus();
+    refreshPickerSources();
+    return;
+  }
+  let parent = null;
+  if (relayWin && !relayWin.isDestroyed() && relayWin.isFocused()) parent = relayWin;
+  else if (mainWin && !mainWin.isDestroyed()) parent = mainWin;
+  if (parent === mainWin && mainWin && !mainWin.isVisible()) showFromBackground();
+  const iconPath = path.join(APP_DIR, 'web', 'wwwroot', 'cast.png');
+  pickerWin = new BrowserWindow({
+    width: 940,
+    height: 680,
+    minWidth: 760,
+    minHeight: 520,
+    parent: parent || undefined,
+    modal: !!parent,
+    show: false,
+    title: '选择要共享的屏幕或窗口',
+    backgroundColor: '#161a22',
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(APP_DIR, 'picker-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webviewTag: false,
+      backgroundThrottling: false
+    }
   });
-  ses.setPermissionCheckHandler((wc, permission, requestingOrigin) => {
-    const allowed = ['fullscreen', 'clipboard-sanitized-write', 'clipboard-read', 'autoplay', 'media', 'display-capture'];
-    if (!allowed.includes(permission)) return false;
-    if (permission === 'autoplay' || permission === 'clipboard-sanitized-write') return true;
-    return trustedUrl(requestingOrigin);
+  const shellUrl = pickerFileUrl();
+  const wc = pickerWin.webContents;
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.on('will-navigate', (event, url) => { if (url !== shellUrl) event.preventDefault(); });
+  wc.on('will-attach-webview', (event) => event.preventDefault());
+  wc.on('devtools-opened', () => { try { wc.closeDevTools(); } catch (e) { /* ignore */ } });
+  wc.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    const key = String(input.key || '');
+    if (key === 'F12' || key === 'F5') { event.preventDefault(); return; }
+    if (input.control && ['+', '-', '=', '0', 'r', 'R'].includes(key)) event.preventDefault();
+    if (input.control && input.shift && ['I', 'i', 'J', 'j', 'C', 'c'].includes(key)) event.preventDefault();
   });
-  // 屏幕采集：Wayland 下优先使用系统选择器（xdg-desktop-portal + PipeWire）；不可用时用本程序选择框
-  ses.setDisplayMediaRequestHandler(async (request, callback) => {
+  pickerWin.on('closed', () => {
+    if (pickerWin && pickerWin.isDestroyed && !pickerWin.isDestroyed()) return;
+    pickerWin = null;
+    pickerNative = new Map();
+    if (pickerCb) { const cb = pickerCb; pickerCb = null; try { cb(null); } catch (e) { /* ignore */ } }
+  });
+  pickerWin.once('ready-to-show', () => {
+    if (!pickerWin || pickerWin.isDestroyed()) return;
+    pickerWin.show();
+    refreshPickerSources();
+  });
+  pickerWin.loadFile(path.join(APP_DIR, 'picker.html')).catch((err) => {
+    logger.error('加载屏幕选择器失败: ' + (err && err.message));
+    if (pickerCb) { const cb = pickerCb; pickerCb = null; cb(null); }
+  });
+}
+
+ipcMain.on('picker-action', (event, msg) => {
+  if (!pickerWin || pickerWin.isDestroyed() || event.sender !== pickerWin.webContents) return;
+  try {
+    const frame = event.senderFrame;
+    if (!frame || frame.url !== pickerFileUrl()) return;
+  } catch (e) { return; }
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
+  if (msg.type === 'refresh') { refreshPickerSources(); return; }
+  if (msg.type === 'cancel') { settlePicker(null); return; }
+  if (msg.type === 'select' && typeof msg.id === 'string') {
+    const s = pickerNative.get(msg.id);
+    if (s) settlePicker(s);
+  }
+});
+
+function setupCaptureHandler(ses, guard) {
+  // 屏幕采集优先交给系统选择器（Wayland + xdg-desktop-portal + PipeWire）；
+  // 系统选择器不可用（X11 / 无 portal）时回退到本程序的可滚动选择界面。
+  ses.setDisplayMediaRequestHandler((request, callback) => {
+    let done = false;
+    const finish = (val) => { if (done) return; done = true; callback(val); };
     try {
+      if (!guard()) { logger.info('拒绝屏幕捕获请求：当前窗口不允许共享屏幕'); finish(null); return; }
       logger.info('getDisplayMedia 请求：打开屏幕/窗口选择器');
-      const sources = await desktopCapturer.getSources({
-        types: ['screen', 'window'],
-        thumbnailSize: { width: 0, height: 0 },
-        fetchWindowIcons: false
-      });
-      if (!sources || !sources.length) { callback(null); return; }
-      const list = sources.slice(0, 16);
-      const buttons = list.map((s) => (String(s.id).startsWith('screen:') ? '屏幕：' : '窗口：') + String(s.name || s.id));
-      buttons.push('取消');
-      const parent = relayWin && !relayWin.isDestroyed() && relayWin.isFocused() ? relayWin : (mainWin && !mainWin.isDestroyed() ? mainWin : undefined);
-      const opts = { type: 'question', title: 'TS3 ScreenShare', message: '选择要共享的屏幕或窗口', buttons, defaultId: 0, cancelId: buttons.length - 1, noLink: true };
-      const res = parent ? await dialog.showMessageBox(parent, opts) : await dialog.showMessageBox(opts);
-      if (res.response < 0 || res.response >= list.length) { callback(null); return; }
-      const source = list[res.response];
-      logger.info('已选择屏幕共享源 type=' + (String(source.id).startsWith('screen:') ? 'screen' : 'window'));
-      callback({ video: source });
+      if (pickerCb) { const prev = pickerCb; pickerCb = null; try { prev(null); } catch (e) { /* ignore */ } }
+      pickerCb = (source) => {
+        if (!source) { finish(null); return; }
+        const type = String(source.id).startsWith('screen:') ? 'screen' : 'window';
+        logger.info('已选择屏幕共享源 type=' + type);
+        finish({ video: source });
+      };
+      showPickerWindow();
     } catch (err) {
       logger.info('屏幕选择失败或已取消: ' + (err && err.message));
-      callback(null);
+      finish(null);
     }
   }, { useSystemPicker: true });
+}
+
+function setupPermissions(ses, mode) {
+  const localPage = (pageUrl) => mode === 'default' && isLocalPage(pageUrl);
+  const portalPage = (pageUrl) => mode === 'portal' && isPortalPageUrl(pageUrl);
+  const canCapturePortal = (wc) => mode === 'portal' && relayKey === null && wc === relayViewWC &&
+    !!wc && !wc.isDestroyed() && isPortalPageUrl(wc.getURL());
+
+  ses.setPermissionRequestHandler((wc, permission, callback) => {
+    const pageUrl = wc ? wc.getURL() : '';
+    let allowed = false;
+    if (permission === 'clipboard-sanitized-write') {
+      allowed = localPage(pageUrl) || portalPage(pageUrl) || (mode === 'default' && isRelayShellUrl(pageUrl));
+    } else if (permission === 'autoplay') {
+      allowed = localPage(pageUrl) || portalPage(pageUrl);
+    } else if (permission === 'fullscreen') {
+      allowed = localPage(pageUrl) || portalPage(pageUrl);
+    } else if (permission === 'media' || permission === 'display-capture') {
+      allowed = localPage(pageUrl) || (canCapturePortal(wc) && isPortalPageUrl(pageUrl));
+    } else if (permission === 'clipboard-read') {
+      allowed = false;
+    }
+    logger.info('权限请求 permission=' + permission + ' allowed=' + allowed);
+    callback(allowed);
+  });
+
+  ses.setPermissionCheckHandler((wc, permission, requestingOrigin) => {
+    const pageUrl = wc && wc.getURL ? wc.getURL() : '';
+    const localOrigin = mode === 'default' && (isLocalOrigin(requestingOrigin) || isLocalPage(pageUrl));
+    const shellOrigin = mode === 'default' && isRelayShellUrl(pageUrl);
+    const portalOrigin = portalPage(pageUrl) && (requestingOrigin === undefined || isPortalOrigin(requestingOrigin));
+    if (permission === 'clipboard-sanitized-write') return localOrigin || shellOrigin || portalOrigin;
+    if (permission === 'autoplay' || permission === 'fullscreen') return localOrigin || portalOrigin;
+    if (permission === 'media' || permission === 'display-capture') {
+      return (mode === 'default' && isLocalPage(pageUrl)) || (canCapturePortal(wc) && portalOrigin);
+    }
+    return false;
+  });
+
+  setupCaptureHandler(ses, () => {
+    if (mode === 'default') {
+      return !!mainWin && !mainWin.isDestroyed() && isLocalPage(mainWin.webContents.getURL());
+    }
+    return canCapturePortal(relayViewWC);
+  });
+}
+
+function setupSession() {
+  setupPermissions(session.defaultSession, 'default');
+  // 中转页在独立 persist:relay 分区里运行，权限必须单独声明
+  setupPermissions(session.fromPartition('persist:relay'), 'portal');
 }
 
 // ---- 插件 Unix Socket 客户端 ----
@@ -480,70 +668,198 @@ function setupSession() {
 // 插件自动拉起辅助程序时会传 --pipe；用户手动启动时这里自动发现最新的 socket。
 const forcedPipe = opts.pipe || '';
 let discoverTimer = null;
+let discoverDelay = 500;
+let helperLockFile = '';
+let helperLockAcquired = false;
+let forcedReconnectTimer = null;
+
+function helperLockPath(ts3pid) {
+  const uid = process.getuid ? process.getuid() : 0;
+  const key = Number.isInteger(ts3pid) && ts3pid > 0 ? ts3pid : 0;
+  return path.join('/tmp', 'ts3ss-' + uid, 'helper-' + key + '.lock');
+}
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; }
+  catch (err) { return err && err.code === 'EPERM'; }
+}
+
+function acquireHelperLock(ts3pid) {
+  releaseHelperLock();
+  const p = helperLockPath(ts3pid);
+  for (let i = 0; i < 2; i++) {
+    try {
+      const fd = fs.openSync(p, 'wx', 0o600);
+      try { fs.writeSync(fd, String(process.pid)); } finally { fs.closeSync(fd); }
+      helperLockFile = p;
+      helperLockAcquired = true;
+      return true;
+    } catch (err) {
+      if (!err || err.code !== 'EEXIST') {
+        // 目录不存在等情况由后续连接失败处理，不因锁文件阻断正常流程
+        logger.info('创建辅助程序实例锁失败: ' + (err && err.message));
+        return true;
+      }
+      let other = 0;
+      try { other = parseInt(fs.readFileSync(p, 'utf8').trim(), 10); } catch (e) { /* ignore */ }
+      if (pidAlive(other) && other !== process.pid) {
+        logger.info('同一 TS3 的辅助程序已在运行 pid=' + other + '，本实例退出');
+        return false;
+      }
+      try { fs.unlinkSync(p); } catch (e) { /* ignore */ }
+    }
+  }
+  return true;
+}
+
+function releaseHelperLock() {
+  if (!helperLockAcquired || !helperLockFile) { helperLockAcquired = false; helperLockFile = ''; return; }
+  const p = helperLockFile;
+  helperLockAcquired = false;
+  helperLockFile = '';
+  try {
+    const cur = parseInt(fs.readFileSync(p, 'utf8').trim(), 10);
+    if (cur === process.pid) fs.unlinkSync(p);
+  } catch (e) { /* ignore */ }
+}
+
+function ts3PidFromSocket(sockPath) {
+  const m = /s-(\d+)\.sock$/.exec(String(sockPath || ''));
+  return m ? parseInt(m[1], 10) : 0;
+}
+
+function validSocketDir(dir) {
+  try {
+    const uid = process.getuid ? process.getuid() : 0;
+    const st = fs.lstatSync(dir);
+    if (!st.isDirectory() || st.isSymbolicLink()) return false;
+    if (st.uid !== uid) return false;
+    if ((st.mode & 0o077) !== 0) return false;
+    return true;
+  } catch (e) { return false; }
+}
 
 function findPluginSocket() {
   try {
     const uid = process.getuid ? process.getuid() : 0;
     const dir = path.join('/tmp', 'ts3ss-' + uid);
+    if (!validSocketDir(dir)) return null;
+    if (opts.ts3pid > 0) {
+      const exact = path.join(dir, 's-' + opts.ts3pid + '.sock');
+      try {
+        const st = fs.lstatSync(exact);
+        if (st.isSocket() && st.uid === uid) return exact;
+      } catch (e) { /* 精确 PID 的 socket 不存在则退回按最新 socket 发现 */ }
+    }
     const files = fs.readdirSync(dir).filter((f) => /^s-\d+\.sock$/.test(f));
     let best = null;
     let bestM = -1;
     for (const f of files) {
       try {
-        const st = fs.statSync(path.join(dir, f));
-        if (st.isSocket() && st.mtimeMs >= bestM) { bestM = st.mtimeMs; best = path.join(dir, f); }
+        const full = path.join(dir, f);
+        const st = fs.lstatSync(full);
+        if (st.isSocket() && st.uid === uid && st.mtimeMs >= bestM) { bestM = st.mtimeMs; best = full; }
       } catch (err) { /* ignore */ }
     }
     return best;
   } catch (err) { return null; }
 }
 
+function scheduleDiscover(delay) {
+  if (closing || discoverTimer) return;
+  discoverDelay = delay;
+  discoverTimer = setTimeout(() => {
+    discoverTimer = null;
+    if (closing) return;
+    const p = findPluginSocket();
+    if (p) {
+      discoverDelay = 500;
+      opts.pipe = p;
+      startPipe();
+    } else {
+      scheduleDiscover(Math.min(discoverDelay * 2, 3000));
+    }
+  }, discoverDelay);
+}
+
 function startPipe() {
   if (!forcedPipe) {
     const found = findPluginSocket();
     if (!found) {
-      if (!discoverTimer) {
+      if (discoverDelay === 500) {
         logger.info('未发现 TS3 插件 Socket，等待插件加载（/tmp/ts3ss-' + (process.getuid ? process.getuid() : 0) + '/s-*.sock）');
-        discoverTimer = setInterval(() => {
-          if (closing) { clearInterval(discoverTimer); discoverTimer = null; return; }
-          const p = findPluginSocket();
-          if (p) {
-            clearInterval(discoverTimer); discoverTimer = null;
-            opts.pipe = p;
-            connectPipe(p);
-          }
-        }, 1000);
       }
+      scheduleDiscover(discoverDelay);
       return;
     }
     opts.pipe = found;
+  }
+  const lockPid = opts.ts3pid > 0 ? opts.ts3pid : ts3PidFromSocket(opts.pipe);
+  if (!acquireHelperLock(lockPid)) {
+    closing = true;
+    try { app.exit(0); } catch (e) { /* ignore */ }
+    return;
   }
   connectPipe(opts.pipe);
 }
 
 function connectPipe(sockPath) {
-  pipe = new PipeClient(sockPath, VERSION);
-  pipe.on('no-pipe', () => {
+  const lockPid = opts.ts3pid > 0 ? opts.ts3pid : ts3PidFromSocket(sockPath);
+  const client = new PipeClient(sockPath, VERSION);
+  pipe = client;
+  client.on('no-pipe', () => {
     logger.error('未指定 --pipe 参数，无法连接 TS3 插件');
     postPipeStatus(false);
   });
-  pipe.on('connected', () => {
+  client.on('connected', () => {
+    if (pipe !== client) return;
+    discoverDelay = 500;
     logger.info('已连接 TS3 插件通道 ' + sockPath);
     postPipeStatus(true);
   });
-  pipe.on('disconnected', (why) => {
+  client.on('disconnected', (why) => {
+    if (pipe !== client) return;
     if (!closing) logger.info('插件连接中断: ' + (why && why.message ? why.message : String(why)));
     postPipeStatus(false);
-    // 自动发现模式下，原 TS3 进程可能已退出：重新扫描新的 socket
-    if (!closing && !forcedPipe && pipe) {
-      try { pipe.stop(); } catch (err) { /* ignore */ }
-      pipe = null;
-      opts.pipe = '';
-      startPipe();
+    if (closing) return;
+    try { client.stop(); } catch (err) { /* ignore */ }
+    pipe = null;
+    if (forcedPipe) {
+      // 插件拉起的辅助程序：TS3 退出/插件卸载后不应残留后台进程。
+      // 先等 1.5 秒尝试重新连接（插件重载或 TS3 短暂重连），仍失败则退出。
+      if (forcedReconnectTimer) clearTimeout(forcedReconnectTimer);
+      forcedReconnectTimer = setTimeout(() => {
+        forcedReconnectTimer = null;
+        if (closing) return;
+        let alive = false;
+        try { const st = fs.lstatSync(sockPath); alive = st.isSocket(); } catch (e) { alive = false; }
+        if (!alive) { forceExit(); return; }
+        if (!acquireHelperLock(lockPid)) { forceExit(); return; }
+        const retry = new PipeClient(sockPath, VERSION);
+        pipe = retry;
+        let won = false;
+        retry.on('connected', () => { won = true; discoverDelay = 500; logger.info('已重新连接 TS3 插件通道 ' + sockPath); postPipeStatus(true); });
+        retry.on('no-pipe', () => { forceExit(); });
+        retry.on('disconnected', (w) => {
+          if (pipe !== retry) return;
+          logger.info('插件连接再次中断: ' + (w && w.message ? w.message : String(w)));
+          postPipeStatus(false);
+          if (!closing) forceExit();
+        });
+        retry.on('line', (line) => handlePipeLine(line));
+        retry.start();
+        setTimeout(() => { if (!closing && !won && pipe === retry) { try { retry.stop(); } catch (e) { /* ignore */ } forceExit(); } }, 3000);
+      }, 1500);
+      return;
     }
+    releaseHelperLock();
+    opts.pipe = '';
+    discoverDelay = 500;
+    scheduleDiscover(500);
   });
-  pipe.on('line', (line) => handlePipeLine(line));
-  pipe.start();
+  client.on('line', (line) => handlePipeLine(line));
+  client.start();
 }
 
 function showMaintenanceInfo(action) {

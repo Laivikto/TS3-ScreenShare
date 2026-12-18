@@ -3012,7 +3012,17 @@
     $('#watch-badge').classList.toggle('hidden', !watching);
   }
 
+  function syncVersionLabels() {
+    const v = state.appInfo && state.appInfo.version ? String(state.appInfo.version) : '';
+    if (!v) return;
+    const bv = document.getElementById('brand-ver');
+    if (bv) bv.textContent = 'V' + v;
+    const an = document.getElementById('about-name');
+    if (an) an.textContent = 'TS3 ScreenShare V' + v;
+  }
+
   function renderAll() {
+    syncVersionLabels();
     renderTop();
     syncMonitor();
     updateTicker();

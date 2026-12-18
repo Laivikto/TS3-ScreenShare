@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Uninstall TS3 ScreenShare Plugin
+Name[zh_CN]=卸载 TS3 ScreenShare 插件
+Comment[zh_CN]=安装或升级 TeamSpeak 3 的 TS3 ScreenShare 插件
+Comment=Install or upgrade the TS3 ScreenShare plugin for TeamSpeak 3
+Exec=/usr/bin/ts3-screenshare-uninstall-plugin --gui
+Icon=/opt/TS3ScreenShare/screenshare.png
+Terminal=true
+Categories=Network;AudioVideo;

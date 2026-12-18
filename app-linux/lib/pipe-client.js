@@ -12,6 +12,7 @@ class PipeClient extends EventEmitter {
     this.connected = false;
     this.closing = false;
     this.retryTimer = null;
+    this.retryDelay = 500;
     this.buffer = '';
     this.writeChain = Promise.resolve();
   }
@@ -38,6 +39,7 @@ class PipeClient extends EventEmitter {
       clearTimeout(connectTimer);
       if (this.closing) { try { sock.destroy(); } catch (e) { /* ignore */ } return; }
       this.connected = true;
+      this.retryDelay = 500;
       this.buffer = '';
       this.emit('connected');
       this.write('{"type":"hello","version":"' + this.version + '"}');
@@ -63,7 +65,9 @@ class PipeClient extends EventEmitter {
       this.connected = false;
       if (was) { try { sock.destroy(); } catch (e) { /* ignore */ } this.emit('disconnected', why); }
       if (!this.closing) {
-        this.retryTimer = setTimeout(() => { this.retryTimer = null; this.connectLoop(); }, 700);
+        const delay = this.retryDelay;
+        this.retryDelay = Math.min(delay * 2, 3000);
+        this.retryTimer = setTimeout(() => { this.retryTimer = null; this.connectLoop(); }, delay);
       }
     };
     sock.on('error', (err) => onDown(err));
