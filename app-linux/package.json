@@ -1,6 +1,6 @@
 {
   "name": "ts3-screenshare",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "description": "TS3 ScreenShare Linux helper (Electron)",
   "main": "main.js",
   "private": true,

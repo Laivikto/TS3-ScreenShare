@@ -38,7 +38,7 @@ cp -a "$HERE/node_modules/electron/dist/." "$APP/"
 mv "$APP/electron" "$APP/screenshare"
 rm -f "$APP/resources/default_app.asar"
 # 应用文件（不含 node_modules / scripts / dist）
-for f in package.json main.js picker.html picker.js picker-preload.js preload-main.js relay-preload.js relay-shell.html relay-shell.js relay-shell-preload.js; do
+for f in package.json main.js maintenance.js picker.html picker.js picker-preload.js preload-main.js relay-preload.js relay-shell.html relay-shell.js relay-shell-preload.js; do
   cp -f "$HERE/$f" "$APP/resources/app/$f"
 done
 cp -a "$HERE/lib" "$APP/resources/app/lib"
@@ -52,7 +52,7 @@ chmod 755 "$APP/screenshare"
 chmod 4755 "$APP/chrome-sandbox" || true
 
 # 校验打包进资源目录的应用文件与源码逐字节一致
-for f in package.json main.js picker.html picker.js picker-preload.js preload-main.js relay-preload.js relay-shell.html relay-shell.js relay-shell-preload.js; do
+for f in package.json main.js maintenance.js picker.html picker.js picker-preload.js preload-main.js relay-preload.js relay-shell.html relay-shell.js relay-shell-preload.js; do
   cmp -s "$HERE/$f" "$APP/resources/app/$f" || { echo "错误：打包副本与源码不一致：$f" >&2; exit 1; }
 done
 diff -qr "$HERE/lib" "$APP/resources/app/lib" >/dev/null || { echo "错误：lib 打包副本与源码不一致" >&2; exit 1; }
@@ -88,11 +88,12 @@ Architecture: amd64
 Maintainer: TS3-ScreenShare contributors
 Installed-Size: $(du -sk "$STAGE" | cut -f1)
 Depends: libgtk-3-0 | libgtk-3-0t64, libnss3, libasound2 | libasound2t64, libgbm1, libxss1, libatk1.0-0 | libatk1.0-0t64, libatk-bridge2.0-0 | libatk-bridge2.0-0t64, libcups2 | libcups2t64, libdrm2, libxkbcommon0, libxcomposite1, libxdamage1, libxfixes3, libxrandr2, libpango-1.0-0, libcairo2, libdbus-1-3, libatspi2.0-0 | libatspi2.0-0t64, libexpat1
-Recommends: xdg-desktop-portal, xdg-desktop-portal-kde | xdg-desktop-portal-gtk, pipewire, wireplumber
+Recommends: zenity | kdialog, xdg-desktop-portal, xdg-desktop-portal-kde | xdg-desktop-portal-gtk, pipewire, wireplumber
 Description: TeamSpeak 3 screen sharing helper (Linux Electron port)
  Linux port of TS3-ScreenShare: a C TeamSpeak 3 plugin (.so) plus an
- Electron helper application providing screen sharing over WebRTC,
- with both direct P2P and server relay (LiveKit) modes.
+ Electron helper application providing screen sharing over WebRTC.
+ Direct P2P is available without any relay. Server relay is optional and
+ requires a self-hosted HTTPS portal and LiveKit configured by the user.
  System audio sharing is not supported in this release.
 EOF
 cat > "$STAGE/DEBIAN/postinst" <<'EOF'

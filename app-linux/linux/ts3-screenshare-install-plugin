@@ -12,27 +12,42 @@ for arg in "$@"; do
 done
 
 say() {
+  msg="$(printf '%b' "$*")"
   if [ "$GUI" = 1 ] && command -v kdialog >/dev/null 2>&1; then
-    kdialog --title "TS3 ScreenShare" --msgbox "$(printf '%b' "$*")" 2>/dev/null || printf '%b\n' "$*"
+    kdialog --title "TS3 ScreenShare" --msgbox "$msg" 2>/dev/null || printf '%s\n' "$msg"
   elif [ "$GUI" = 1 ] && command -v zenity >/dev/null 2>&1; then
-    zenity --info --title="TS3 ScreenShare" --text="$(printf '%b' "$*")" 2>/dev/null || printf '%b\n' "$*"
+    zenity --info --title="TS3 ScreenShare" --width=560 --text="$msg" 2>/dev/null || printf '%s\n' "$msg"
+  elif [ "$GUI" = 1 ] && command -v xmessage >/dev/null 2>&1; then
+    xmessage -center -title "TS3 ScreenShare" -buttons "确定:0" "$msg" 2>/dev/null || printf '%s\n' "$msg"
   else
-    printf '%b\n' "$*"
+    printf '%s\n' "$msg"
   fi
 }
 fail() {
+  msg="$(printf '错误：%b\n\n' "$*")非交互替代：请由普通用户在桌面会话中通过应用菜单运行 ts3-screenshare-install-plugin --gui，或在终端运行 ts3-screenshare-install-plugin。"
+  if [ "${ROLLBACK_OK:-1}" = 0 ]; then
+    msg="$msg\n\n自动回滚未通过验证：${ROLLBACK_FAILED:-部分文件未能恢复}。\n已保留最后有效备份，请勿删除：${BACKUP:-（未创建）}\n手动恢复：先完全退出 TeamSpeak 3，再将备份中的 libTS3ScreenShare_linux64.so 及 icons/cast.png、icons/live.png 复制回 $DEST_DIR，并确认文件存在且可读。"
+  fi
   if [ "$GUI" = 1 ] && command -v kdialog >/dev/null 2>&1; then
-    kdialog --title "TS3 ScreenShare" --error "$(printf '%b' "$*")" 2>/dev/null || printf '错误：%s\n' "$*" >&2
+    kdialog --title "TS3 ScreenShare" --error "$msg" 2>/dev/null || printf '%s\n' "$msg" >&2
   elif [ "$GUI" = 1 ] && command -v zenity >/dev/null 2>&1; then
-    zenity --error --title="TS3 ScreenShare" --text="$(printf '%b' "$*")" 2>/dev/null || printf '错误：%s\n' "$*" >&2
+    zenity --error --title="TS3 ScreenShare" --width=560 --text="$msg" 2>/dev/null || printf '%s\n' "$msg" >&2
+  elif [ "$GUI" = 1 ] && command -v xmessage >/dev/null 2>&1; then
+    xmessage -center -title "TS3 ScreenShare" -buttons "确定:0" "$msg" 2>/dev/null || printf '%s\n' "$msg" >&2
   else
-    printf '错误：%s\n' "$*" >&2
+    printf '%s\n' "$msg" >&2
   fi
   exit 1
 }
 
 if [ "$(id -u)" -eq 0 ]; then
+  GUI=0
   fail "请不要使用 root 或 sudo 运行本脚本。插件必须安装到实际运行 TeamSpeak 3 的普通用户目录（当前为 /root 不是用户主目录）。请切换到你的桌面用户后重新运行。"
+fi
+
+if [ "$GUI" = 1 ] && ! command -v kdialog >/dev/null 2>&1 && ! command -v zenity >/dev/null 2>&1 && ! command -v xmessage >/dev/null 2>&1; then
+  printf '错误：未找到图形对话框工具（kdialog、zenity 或 xmessage）。\n请在终端运行 ts3-screenshare-install-plugin，或由管理员安装 zenity / kdialog 后重试。\n未修改任何文件。\n' >&2
+  exit 1
 fi
 
 SRC="/opt/TS3ScreenShare/plugins/libTS3ScreenShare_linux64.so"
@@ -42,7 +57,7 @@ DEST="$DEST_DIR/libTS3ScreenShare_linux64.so"
 ICON_DEST="$DEST_DIR/TS3ScreenShare_linux64"
 BACKUP_ROOT="$HOME/.ts3client/TS3ScreenShare-backups"
 
-[ -f "$SRC" ] || fail "找不到系统插件文件：$SRC。请先安装或重新安装 ts3-screenshare 软件包（sudo apt install --reinstall ./ts3-screenshare_1.2.4-1_amd64.deb）。"
+[ -f "$SRC" ] || fail "找不到系统插件文件：$SRC。请先从已下载的 ts3-screenshare .deb 安装包重新安装软件包（sudo apt install --reinstall ./ts3-screenshare_<当前版本>_amd64.deb），然后重试。"
 [ -f "$ICON_SRC/cast.png" ] && [ -f "$ICON_SRC/live.png" ] || fail "系统图标文件缺失：$ICON_SRC。请先重新安装 ts3-screenshare 软件包。"
 
 # 只按进程名识别当前用户的 TS3，避免把包含本脚本自身命令行的 grep/awk 当成 TS3。
@@ -75,31 +90,48 @@ SUCCESS=0
 TMP_SO=""
 TMP_CAST=""
 TMP_LIVE=""
+ROLLBACK_OK=1
+ROLLBACK_FAILED=""
+rollback_note() {
+  ROLLBACK_OK=0
+  if [ -n "$ROLLBACK_FAILED" ]; then ROLLBACK_FAILED="$ROLLBACK_FAILED；$1"; else ROLLBACK_FAILED="$1"; fi
+}
 cleanup() {
   if [ -n "$TMP_SO" ]; then rm -f "$TMP_SO"; fi
   if [ -n "$TMP_CAST" ]; then rm -f "$TMP_CAST"; fi
   if [ -n "$TMP_LIVE" ]; then rm -f "$TMP_LIVE"; fi
-  if [ "$BACKUP_CREATED" = 1 ] && [ "$SUCCESS" = 0 ] && [ -n "$BACKUP" ]; then
+  # Discard only this run's backup after a verified rollback. On rollback failure keep it as recovery material.
+  if [ "$BACKUP_CREATED" = 1 ] && [ "$SUCCESS" = 0 ] && [ "$ROLLBACK_OK" = 1 ] && [ -n "$BACKUP" ]; then
     rm -rf -- "$BACKUP"
   fi
 }
+# Restore the exact pre-install files and verify the result; never report a rollback without checking it.
 rollback() {
-  if [ "$HAD_OLD_SO" = 1 ] && [ -f "$BACKUP/libTS3ScreenShare_linux64.so" ]; then
-    cp -p "$BACKUP/libTS3ScreenShare_linux64.so" "$DEST" 2>/dev/null || true
+  ROLLBACK_OK=1
+  ROLLBACK_FAILED=""
+  # Remove our unpublished temporary files before checking whether a newly created icon directory is empty.
+  if [ -n "$TMP_SO" ]; then rm -f "$TMP_SO"; TMP_SO=""; fi
+  if [ -n "$TMP_CAST" ]; then rm -f "$TMP_CAST"; TMP_CAST=""; fi
+  if [ -n "$TMP_LIVE" ]; then rm -f "$TMP_LIVE"; TMP_LIVE=""; fi
+  if [ "$HAD_OLD_SO" = 1 ]; then
+    if [ -f "$BACKUP/libTS3ScreenShare_linux64.so" ] && cp -p "$BACKUP/libTS3ScreenShare_linux64.so" "$DEST" 2>/dev/null && cmp -s "$BACKUP/libTS3ScreenShare_linux64.so" "$DEST"; then :; else rollback_note "旧插件恢复失败"; fi
   else
-    rm -f "$DEST" 2>/dev/null || true
+    if rm -f "$DEST" 2>/dev/null && [ ! -e "$DEST" ]; then :; else rollback_note "新插件未能移除"; fi
   fi
-  if [ "$HAD_OLD_CAST" = 1 ] && [ -f "$BACKUP/icons/cast.png" ]; then
-    cp -p "$BACKUP/icons/cast.png" "$ICON_DEST/cast.png" 2>/dev/null || true
+  if [ "$HAD_OLD_CAST" = 1 ]; then
+    if [ -f "$BACKUP/icons/cast.png" ] && cp -p "$BACKUP/icons/cast.png" "$ICON_DEST/cast.png" 2>/dev/null && cmp -s "$BACKUP/icons/cast.png" "$ICON_DEST/cast.png"; then :; else rollback_note "旧图标 cast.png 恢复失败"; fi
   else
-    rm -f "$ICON_DEST/cast.png" 2>/dev/null || true
+    if rm -f "$ICON_DEST/cast.png" 2>/dev/null && [ ! -e "$ICON_DEST/cast.png" ]; then :; else rollback_note "新图标 cast.png 未能移除"; fi
   fi
-  if [ "$HAD_OLD_LIVE" = 1 ] && [ -f "$BACKUP/icons/live.png" ]; then
-    cp -p "$BACKUP/icons/live.png" "$ICON_DEST/live.png" 2>/dev/null || true
+  if [ "$HAD_OLD_LIVE" = 1 ]; then
+    if [ -f "$BACKUP/icons/live.png" ] && cp -p "$BACKUP/icons/live.png" "$ICON_DEST/live.png" 2>/dev/null && cmp -s "$BACKUP/icons/live.png" "$ICON_DEST/live.png"; then :; else rollback_note "旧图标 live.png 恢复失败"; fi
   else
-    rm -f "$ICON_DEST/live.png" 2>/dev/null || true
+    if rm -f "$ICON_DEST/live.png" 2>/dev/null && [ ! -e "$ICON_DEST/live.png" ]; then :; else rollback_note "新图标 live.png 未能移除"; fi
   fi
-  if [ "$HAD_ICON_DIR" = 0 ]; then rmdir "$ICON_DEST" 2>/dev/null || true; fi
+  if [ "$HAD_ICON_DIR" = 0 ]; then
+    rmdir "$ICON_DEST" 2>/dev/null || true
+    if [ -d "$ICON_DEST" ]; then rollback_note "本次创建的图标目录未能移除"; fi
+  fi
 }
 trap cleanup EXIT
 

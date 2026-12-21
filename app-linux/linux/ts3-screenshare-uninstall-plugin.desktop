@@ -6,5 +6,5 @@ Comment=Confirmation prompts before removing the TS3 ScreenShare plugin for the 
 Comment[zh_CN]=确认后卸载当前用户的 TS3 ScreenShare 插件（保留配置、日志与备份）
 Exec=/usr/bin/ts3-screenshare-uninstall-plugin --gui
 Icon=/opt/TS3ScreenShare/screenshare.png
-Terminal=false
+Terminal=true
 Categories=Network;AudioVideo;

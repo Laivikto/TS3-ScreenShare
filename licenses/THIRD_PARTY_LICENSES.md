@@ -1,4 +1,4 @@
-# 第三方组件与许可证清单（TS3-ScreenShare V1.2.4）
+# 第三方组件与许可证清单（TS3-ScreenShare V1.2.5）
 
 | 组件 | 版本/来源 | 许可证 | 分发说明 |
 |---|---|---|---|
@@ -16,8 +16,8 @@
 | Chromium / Node.js（Electron 内嵌） | 随 Electron 38.8.6 | BSD-3-Clause 等 Chromium 许可 / MIT License（Node.js） | 作为 Electron 运行时组成部分随 `.deb` 分发，许可证原文随包附带 |
 | PipeWire / xdg-desktop-portal | 系统提供（Debian 12 测试机） | MIT / LGPL 等各组件许可 | Wayland 屏幕采集使用系统已安装的桌面门户与 PipeWire，不随本软件包捆绑 |
 | CMake / Ninja（Linux 构建） | Debian 12 发行版自带版本 | BSD-3-Clause / Apache-2.0 | 仅构建工具，不随产品分发 |
-| `libTS3ScreenShare_linux64.so`（Linux 插件） | 1.2.4 | MIT License（本项目） | 链接系统 `libc`、`libpthread`、`libdl`；不捆绑 TS3 SDK 源码 |
-| 本项目自有代码 | TS3-ScreenShare 1.2.4 | MIT License（见根目录 LICENSE） | 随发布包分发 |
+| `libTS3ScreenShare_linux64.so`（Linux 插件） | 1.2.5 | MIT License（本项目） | 链接系统 `libc`、`libpthread`、`libdl`；不捆绑 TS3 SDK 源码 |
+| 本项目自有代码 | TS3-ScreenShare 1.2.5 | MIT License（见根目录 LICENSE） | 随发布包分发 |
 
 > 说明：许可证原文以各上游项目官方发布为准；本目录中的 WebView2 许可文本复制自 NuGet 包。TS3 SDK 的许可条款请参见其仓库 README/LICENSE。Windows 版自 V1.1.2 起已移除独立信令服务器，不再随该版分发 Node.js 运行时；Linux 版随 Electron 分发内嵌的 Node.js 运行时（见上表）。
 

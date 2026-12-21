@@ -13,7 +13,7 @@
         <div class="brand-logo"><img src="cast.png" alt="TS3 投屏"></div>
         <div>
           <div class="brand-name">TS3 ScreenShare</div>
-          <div class="brand-ver" id="brand-ver">V1.2.2</div>
+          <div class="brand-ver" id="brand-ver">V1.2.5</div>
         </div>
       </div>
       <nav id="nav">
@@ -47,10 +47,10 @@
         <section id="view-home" class="view active">
           <h1 class="page-title" data-i18n="屏幕共享">屏幕共享</h1>
           <p class="page-sub" data-i18n="为 TeamSpeak 3 提供实时屏幕共享，同频道成员先测试连接，再申请观看。共享者允许后才发送画面。">为 TeamSpeak 3 提供实时屏幕共享，同频道成员先测试连接，再申请观看。共享者允许后才发送画面。</p>
-          <label class="cast-pref"><input id="cast-auto" type="checkbox" checked> 同频道自动申请观看，获准后自动加入</label>
+          <label class="cast-pref"><input id="cast-auto" type="checkbox" checked> 已保存可信转发页面时，同频道自动申请观看，获准后自动加入（不会自动改用直连）</label>
           <div class="hero-actions">
             <button id="btn-home-start" class="btn btn-ghost btn-lg"><span>▶</span> <span data-i18n="开始共享">开始共享</span></button>
-            <button id="btn-home-relay" class="btn btn-primary btn-lg"><img src="cast.png" class="cast-icon" alt=""> 服务器转发</button>
+            <button id="btn-home-relay" class="btn btn-primary btn-lg" title="需要先在网络设置保存可信的自建转发页面"><img src="cast.png" class="cast-icon" alt=""> 服务器转发</button>
             <button id="btn-home-members" class="btn btn-ghost btn-lg"><span data-i18n="查看共享成员">查看共享成员</span></button>
             <button id="btn-home-player" class="btn btn-ghost btn-lg"><span data-i18n="打开观看窗口">打开观看窗口</span></button>
           </div>
@@ -183,7 +183,8 @@
           <h1 class="page-title" data-i18n="网络设置">网络设置</h1>
           <div class="card">
             <div class="card-title">自建服务器转发 · 可选</div>
-            <p class="hint">软件不提供公共转发。请向频道管理员索取可信地址，共享者和观看者填写同一地址。仅有 TS3 语音地址无法转发视频。</p>
+            <p class="hint"><strong>软件不提供公共视频转发。</strong>请联系频道管理员获取可信的 HTTPS 转发页面地址，共享者和观看者填写<strong>同一个地址</strong>。只有 TS3 语音服地址、一个 IP 或 LiveKit 的 WSS 地址都不够。地址默认留空；未配置时不会访问转发站点、预连接、自动申请或自动打开邀请。清除后立即停止使用并关闭转发窗口。</p>
+            <p class="hint">普通成员不需要服务器密码。清除转发地址也会关闭转发窗口、撤销旧站点权限并清理由本软件隔离保存的 Cookie/缓存；如果你在系统浏览器中登录过该站点，请在浏览器里自行退出登录或清除站点数据。地址改变后将清空待处理申请，活动投屏/观看/待审批期间不允许修改。</p>
             <label>转发页面地址
               <input id="relay-url" type="url" autocomplete="off" maxlength="220" style="width:100%" placeholder="https://relay.example.com/ts-share/">
             </label>
@@ -193,11 +194,20 @@
             </div>
             <p class="hint" id="relay-status" role="status">未配置，服务器转发已关闭</p>
             <details><summary>管理员需要准备哪些服务？</summary>
-              <p class="hint">可运行自定义服务的服务器、域名与有效 HTTPS 证书、转发网页、登录和房间接口（create / join / stop）、LiveKit SFU、WSS 信令与可达的 WebRTC 媒体端口。密钥只放在后端。转发服务可以接触视频，只使用你信任的站点。</p>
+              <p class="hint">只有 TS3 语音服、一个 IP 或 LiveKit 的 WSS 地址都不够。软件不提供公共视频转发，管理员需要自行准备以下服务：</p>
+              <ul class="bullet-list">
+                <li>可合法运行自定义程序的主机、域名、有效 TLS 证书、HTTPS 网页与登录鉴权。</li>
+                <li>同源的 <code>/ts-share/</code> 转发页、<code>page.js</code> 和 <code>livekit.umd.min.js</code>。仓库仅提供前端示例，后端、LiveKit 和凭证需自行准备。</li>
+                <li><code>POST /ts-share/api/create</code>：校验发布权限，返回 <code>url</code>、<code>token</code>、<code>invite</code>；<code>invite</code> 为 32 位 URL 安全字符。</li>
+                <li><code>POST /ts-share/api/join</code>：接受 <code>invite</code>，校验有效期、权限与容量（1 名共享者、最多 4 名观看者），返回 <code>url</code> 和只订阅的 <code>token</code>。</li>
+                <li><code>POST /ts-share/api/stop</code>：校验房间所有权，关闭房间并撤销邀请。签名密钥只放在后端。</li>
+                <li>LiveKit SFU、可达的 WSS 信令、按实际部署放通的 WebRTC 媒体端口和足够带宽。语音继续由 TS3 处理。</li>
+              </ul>
+              <p class="hint">不要求普通用户提供服务器密码。转发方可以接触视频，不能宣称端到端加密或绝对匿名。邀请链接可能被转发；软件内的允许/拒绝不是浏览器链接的强制保护，严格授权需要服务端签发短期、可撤销的凭证。</p>
             </details>
           </div>
           <div class="card">
-            <div class="card-title" data-i18n="连接方式（固定）">连接方式（固定）</div>
+            <div class="card-title">传输路线（互不自动回退）</div>
             <div class="kv-list">
               <div class="kv-k">信令方式</div><div class="kv-v">直连使用 TS3 插件消息 · 服务器转发使用 LiveKit</div>
               <div class="kv-k">STUN</div><div class="kv-v">自动（多节点检测、并行收集、失败节点临时跳过、冷却结束自动恢复）</div>
@@ -205,13 +215,14 @@
               <div class="kv-k">网络优化</div><div class="kv-v">自动（多网卡候选、候选去重、Trickle 增量批量、并行收集）</div>
               <div class="kv-k">自动重连</div><div class="kv-v">开启（ICE Restart → 重建连接 + 备用 STUN → 备用节点轮换 → 诊断）</div>
             </div>
-            <p class="hint" data-i18n="本版本只使用 TS3 服务器和免费公共 STUN，不使用 TURN、独立信令服务器、管理员权限或端口映射，普通用户无需填写任何服务器地址。TS3 插件消息只承载发现、授权与 WebRTC 信令，不传输视频；视频仅由双方 P2P 传输。纯 P2P 在对称 NAT、UDP 受限或严格防火墙环境下可能无法连通，本程序不会用中继伪装成功。">本版本只使用 TS3 服务器和免费公共 STUN，不使用 TURN、独立信令服务器、管理员权限或端口映射，普通用户无需填写任何服务器地址。TS3 插件消息只承载发现、授权与 WebRTC 信令，不传输视频；视频仅由双方 P2P 传输。纯 P2P 在对称 NAT、UDP 受限或严格防火墙环境下可能无法连通，本程序不会用中继伪装成功。</p>
+            <p class="hint"><strong>直连（P2P）：</strong>通过 TS3 插件消息交换 WebRTC 信令，使用免费公共 STUN，不使用 TURN。开始共享和手动“测试连接”是独立入口；直连可能向对端暴露网络地址（局域网/公网 IP 与候选地址），请只与信任的人使用。P2P 在对称 NAT、UDP 受限或严格防火墙下可能失败。</p>
+            <p class="hint"><strong>服务器转发：</strong>仅在网络设置保存了可信的自建 HTTPS 页面后可用；视频经该站点的 LiveKit SFU 转发。转发失败只提示错误，绝不静默改用直连；直连失败也绝不自动改用转发。至少需要 TS3 插件信令通道；手动“申请观看/测试连接”会先要求保存转发地址。</p>
           </div>
           <div class="card">
             <div class="card-title" data-i18n="连接参数">连接参数</div>
             <div class="form-grid">
               <label>连接/恢复等待时间（秒）<input id="n-timeout" type="number" min="5" max="60" /></label>
-              <label>最大观看人数（每路共享）<input id="n-maxviewers" type="number" min="1" max="16" /></label>
+              <label>最大观看人数（每路共享，1–4 人）<input id="n-maxviewers" type="number" min="1" max="4" /></label>
             </div>
             <details id="n-advanced">
               <summary data-i18n="高级：自定义 STUN 服务器（可选）">高级：自定义 STUN 服务器（可选）</summary>
@@ -279,7 +290,7 @@
           <div class="card about-hero">
             <div class="brand-logo big"><img src="cast.png" alt="TS3 投屏"></div>
             <div>
-              <div class="about-name" id="about-name">TS3 ScreenShare V1.2.2</div>
+              <div class="about-name" id="about-name">TS3 ScreenShare V1.2.5</div>
               <div class="muted">TeamSpeak 3 屏幕共享插件 · Windows x64 · 插件 API 26</div>
             </div>
           </div>
@@ -377,6 +388,18 @@
         <button id="btn-incoming-reject" class="btn btn-ghost" data-i18n="拒绝">拒绝</button>
         <button id="btn-incoming-accept" class="btn btn-primary" data-i18n="允许观看">允许观看</button>
       </div>
+    </div>
+  </div>
+
+  <div id="modal-p2p" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="p2p-title">
+    <div class="modal-card">
+      <div class="modal-head"><div class="modal-title" id="p2p-title">直连屏幕共享 · 隐私提示</div><button class="icon-btn" id="btn-p2p-close" aria-label="关闭">✕</button></div>
+      <div class="modal-body">
+        <p>这个独立入口使用 TS3 插件消息与 WebRTC 直连（P2P），<strong>不经过你配置的服务器转发</strong>。</p>
+        <p>直连可能向对端暴露网络地址，包括局域网或公网 IP 与 ICE 候选地址。请只在信任对方且网络允许直连时继续。</p>
+        <p class="hint">如果直连失败，不会自动改用转发；如果转发失败，也不会自动改用直连。也可以取消，稍后使用可信的自建服务器转发。</p>
+      </div>
+      <div class="modal-foot"><button id="btn-p2p-cancel" class="btn btn-ghost">取消</button><button id="btn-p2p-continue" class="btn btn-primary">继续直连</button></div>
     </div>
   </div>
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(TS3ScreenShare VERSION 1.2.4 LANGUAGES C)
+project(TS3ScreenShare VERSION 1.2.5 LANGUAGES C)
 
 # 版本唯一来源：顶层 CMake project(VERSION)。插件通过 TS3SS_VERSION 宏读取。
 

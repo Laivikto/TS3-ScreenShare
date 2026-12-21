@@ -1,3 +1,12 @@
+## V1.2.5 Linux 候选 —— 自建服务器转发与维护、权限收口
+
+- **移除发行中的作者固定转发入口**：Linux 不再内置公共转发域名、备站或旧拼写；唯一 `https://relay.example.com/ts-share/` 是格式占位且默认不可用。未配置时转发按钮/申请观看转到网络设置，无预连接、自动申请或邀请导航。Linux 辅助程序附加 `disable-background-networking`，应用层转发在用户实际使用前不联系站点；但 VM 小样本中空配置仍见 Electron 网络服务短暂 TLS 外连，不能声明整机零出站（已知限制）；P2P 仍是独立手动入口，失败不回退转发。
+- **可选自建 HTTPS 转发设置**：网络设置支持输入/规范化/保存/清除、已配置状态及部署说明；默认空、旧固定转发不迁移、画质等个人设置与 schema 2 迁移保留。严格拒绝 HTTP、凭据、查询/片段、异常路径/端口、IPv4/纯数字混淆等。保存是 fsync+rename 原子写入，失败保留旧值并报错；活动投屏/观看/待审批禁改址；改址/清除失效旧站点权限监听并只清该 origin 的登录缓存/存储。新增自建转发接口约定和隐私说明。
+- **origin 会话隔离与权限边界**：按规范化 origin 的 SHA-256 派生独立持久 session 分区；导航/重定向/子帧/IPC/preload/捕获绑定活动站点与角色；观看者固定 exact `#watch=32 URL-safe`，共享者允许同源登录；拒绝跨站/异邀请、摄像头/麦克风、剪贴板读取、远程 Node、新窗口/webview 与调试入口。保持沙箱/contextIsolation/TLS，日志对 URL、邀请/JWT、令牌/密码字段脱敏。Linux Electron 38 捕获仅受控本地主帧的 display-capture 纯视频请求，远程页无捕获能力。
+- **修复 V1.2.4 卸载/维护遗留**：卸载脚本 QDISPLAY 仅 zenity 分支已修；kdialog/zenity/xmessage 提示与可判定确认分离，取消返回 3 且不改文件，非交互须显式 `--yes`，不把关闭 xmessage 当同意；安装失败逐文件核对回滚，回滚无法验证保留最后有效备份并告知路径，备份轮转兼容 dash。主窗口修复/卸载改为脱离 TS3/Electron 的独立普通用户维护进程，等待 TS3 完全退出（不强制杀、可重检测）并确认后调用脚本；不以 root 维护，不在主线程阻塞长任务。保留配置/日志/缓存/其他插件/有效备份；`sudo apt remove` 仍是用户可选步骤。
+- **版本/构建**：Linux 包、Electron、界面与插件版本统一 1.2.5；协议版本独立。Debian 包版本从根 CMake 与 package.json 校验生成，按 lock 使用 Electron 38.8.6，补入 maintenance.js 与 zenity/kdialog 推荐依赖。
+- **验证范围**：单元测试、Debian 12 x86_64 Release 编译、实际设置 UI 的拒绝/保存/重启/清除、空配置转发关闭与残余网络观察、安装/升级/卸载/回滚回归与最终包摘要见 V1.2.5 候选测试报告。未实际完成的 Wayland、Windows↔Linux 现场互通、真实自建 LiveKit/4观看者、20循环/长时间泄漏等明确标未测试；这是候选版，不声称全部平台已验证，也不修改 Windows 正式版源码/发布。
+
 ## V1.2.4 Linux 预发布 —— 跨平台兼容与安全、生命周期修正
 
 - Linux 插件回调名称白名单改为精确匹配，同时接受 Windows 的 `TS3ScreenShare_win64` 与 Linux 的 `TS3ScreenShare_linux64` 插件消息，修正跨平台插件名称匹配并拒绝无关同前缀插件；协议版本与产品版本独立，保留既有信令兼容。Windows↔Linux 双向现场互通未在本次实测范围，见 V1.2.4 测试报告。

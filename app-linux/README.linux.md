@@ -1,179 +1,92 @@
-# TS3 ScreenShare for Linux
+# TS3 ScreenShare for Linux (V1.2.5)
 
-English · [简体中文](README.linux.zh.md)
+[中文说明](README.linux.zh.md) · [Changelog](../CHANGELOG.md) · [Privacy](../docs/PRIVACY.md) · [Self-hosted relay contract](../docs/RELAY_SELF_HOSTING.md)
 
-**Share a desktop or application window in a TeamSpeak 3 channel on Linux.** Debian 12 x86_64 · TS3 Plugin API 26 · v1.2.4
+TS3 ScreenShare adds screen sharing to TeamSpeak 3. This directory is the Linux companion: a native TS3 plugin (`libTS3ScreenShare_linux64.so`, API 26), an Electron application reusing `app/wwwroot`, and a Debian package for x86_64.
 
-The Linux client ships the same native TS3 plugin, web interface, and direct/relay video model as the Windows client. Signaling uses TS3 plugin messages; no separate signaling server is required for direct sharing.
+> [!IMPORTANT]
+> V1.2.5 is a Linux pre-release candidate. It ships **no public relay** and **no LiveKit backend**. Direct P2P works without a relay; server relay requires an administrator to deploy a compatible HTTPS site and LiveKit. Linux captures video only; system sound is not captured or sent.
 
-## Differences from the Windows client
-
-| Component | Windows | Linux |
-| --- | --- | --- |
-| Plugin | `TS3ScreenShare_win64.dll` over Named Pipe | `libTS3ScreenShare_linux64.so` over Unix domain socket `/tmp/ts3ss-<uid>/s-<ts3pid>.sock`, one per TS3 instance |
-| Companion app | .NET 8 WinForms + WebView2 | Electron, reusing the same `app/wwwroot` frontend |
-| System audio | Supported (WebView2 capture) | Not supported in this release. Audio options are hidden; video only, and voice stays in TeamSpeak. |
-| Capture backend | WebView2 | X11, or Wayland through `xdg-desktop-portal` and PipeWire |
-| Permissions | Windows permission model | Camera, microphone, and page clipboard reads denied by default; screen/window capture only from the app's own UI |
-| Packaging | Installer and maintenance tool | `.deb` plus plugin install/upgrade/repair/uninstall scripts and desktop entries |
-
-## Install, upgrade, and repair
-
-Obtain `ts3-screenshare_1.2.4-1_amd64.deb`, change to its directory, and install it. The package pulls in the GTK, NSS, and other runtime dependencies it needs:
+## Install
 
 ```bash
-sudo apt install ./ts3-screenshare_1.2.4-1_amd64.deb
+sudo apt install ./ts3-screenshare_1.2.5-1_amd64.deb
+ts3-screenshare-install-plugin   # run as the desktop user who runs TS3, never with sudo
 ```
 
-On Wayland desktops, make sure a desktop portal and PipeWire are available (usually preinstalled on KDE Plasma and GNOME):
+The package installs the application in `/opt/TS3ScreenShare`, commands in `/usr/bin`, and desktop entries in `/usr/share/applications`. It installs **no** per-user plugin automatically. Re-running the installation command upgrades or repairs the current user's plugin. Existing plugin files are backed up under `~/.ts3client/TS3ScreenShare-backups/plugin-YYYYMMDD-HHMMSS-pid`; the five newest valid backups are kept. Other files in the backup directory are never rotated. If an operation fails, changed files are checked and rolled back. If rollback cannot be verified, the last usable backup is retained and its path is shown.
+
+Start TeamSpeak 3 first, enable **TS3 ScreenShare** under Plugins, then launch **TS3 ScreenShare** from the desktop menu or the plugin menu. The plugin can start the companion with `--pipe`; a manually started companion discovers the newest private socket under `/tmp/ts3ss-<uid>/`. Do not run the application as root. If root is required only for a test, append `--no-sandbox`; the plugin adds that option only when its effective UID is 0.
+
+## Sharing
+
+### Direct P2P
+
+Choose **Start Sharing → Select screen or window → Start Sharing**. The sharer selects a source in the bundled picker, previews it, and explicitly starts capture. The notification/source picker lists screens and windows; source thumbnails are released when the picker closes. On the viewer's PC, choose the shared member, run **Test Connection**, then **Request to Watch**. The sharer must allow the request (up to four viewers; there is one sharer). Video uses WebRTC DTLS-SRTP over TS3 plugin messages (TSS1). Public STUN is used for candidate discovery and no TURN is used. Direct P2P can expose peer IP addresses to each other and may fail behind restrictive NAT/firewalls. No relay fallback is attempted after a P2P failure.
+
+### Optional self-hosted server relay
+
+Server relay is **off by default**. Open **Network Settings (网络设置) → Self-hosted relay (optional)**, enter a trusted HTTPS site root or `/ts-share/` address (default port or a valid TLS port), and save. A bare host is normalized to `https://host/ts-share/`. HTTP, FTP, credentials, query strings, fragments, other paths, IPv4/IPv6 literals, malformed labels and numeric top-level domains are rejected. The example `https://relay.example.com/ts-share/` is only a format placeholder and is not contacted by default. A successful save is atomic; an invalid address or write failure keeps the old value in the UI and on disk, and the value is restored after restart.
+
+With no saved address, relay buttons point to Network Settings and the companion does not open a relay page, pre-connect, request viewing, or follow an invitation automatically. The companion sets Chromium 'disable-background-networking' and its relay code does not access a site until the user uses sharing/viewing. Residual TLS connections from Electron's network service were still observed with an empty configuration in a small VM sample, so this candidate does not claim zero machine-wide outbound traffic; enforce a firewall/network namespace if strict isolation is required. Clearing the address immediately disables relay and closes the relay window. Changing or clearing the address invalidates the old portal's permission handlers, listeners and login cache (cookies/storage/cache for that normalized origin only). The portal window is denied while sharing, watching, or a request is pending. Finish or cancel those activities before editing the address. The saved address is kept in a settings file separate from the Windows relay URL file; no old fixed server is migrated as a default. Quality and other personal settings are preserved.
+
+The shared viewer link contains the configured origin and an invitation key supplied by the backend. Invitations are bound to the configured site and exact `#watch=<32 URL-safe characters>` form; the plugin does not broadcast a server URL, login cookie or token. A TS3 approval is not a substitute for backend authorization: a browser link holder can join directly if the server accepts the invitation. Use short-lived, revocable invitations and do not post them in logs or issue reports. The desktop app's UI approval is not a security boundary over an already valid web invitation. See the [self-hosting contract](../docs/RELAY_SELF_HOSTING.md); a plain TS3 voice server, an IP address, or a standalone LiveKit WSS endpoint is not sufficient.
+
+Relayed screen video is visible to the relay/LiveKit operator and is **not** end-to-end encrypted or anonymous. Plain channel members do not need a server password; the host authenticates to their own portal. Linux has no system-audio capture option. The portal page and LiveKit browser SDK are not bundled into a relay service.
+
+## Permissions, privacy and isolation
+
+- The local UI is loaded from the registered secure `app://ts3ss/` scheme. Only its top-level main frame can change local settings. TS3 plugin data is untrusted input.
+- Renderer windows use Electron sandbox + context isolation, no Node integration, and a narrow contextBridge. Remote portal windows get a minimal preload; Node, DevTools shortcuts, popups and webviews are denied.
+- Camera/microphone `media` requests and clipboard reads are denied. `display-capture` is allowed only for the trusted local capture page/main frame; the display request handler returns a user-selected source with video and audio disabled. Remote portals cannot request capture. Clipboard sanitized writes are restricted to trusted local pages; TLS verification is never disabled.
+- The relay window is bound to one normalized origin/session. Its session partition is a SHA-256-derived name. Cross-origin redirects/navigation, non-main capture and remote node access are denied. The sharer may use the portal and same-origin sign-in pages; a viewer is limited to the exact invite URL. A redirect to another site or another invitation is rejected.
+- Relay logs redact URLs, invite/token parameters, JWTs and password-like JSON fields. Diagnostics never intentionally record passwords or cookies.
+
+Detailed data flows are in [the privacy note](../docs/PRIVACY.md). This is a local settings change, not a proxy or network firewall: direct P2P still contacts configured/public STUN as needed, and a saved relay is contacted only when you use server relay or its login page.
+
+## Background lifecycle and maintenance
+
+The companion uses a single-instance lock and a per-TS3 PID lock. An auto-launched companion stops bounded socket discovery (30 seconds) and retries stale sockets with exponential backoff capped at 3 seconds instead of resetting its deadline every 500 ms. A plugin-launched companion exits when its TS3 process exits or the plugin disconnects and cannot reconnect. The plugin releases capture/WebRTC resources on stop; closing the picker releases thumbnails. Idle discovery timers are stopped and restarted only on focus. Normal quit closes relay/picker windows and releases the helper lock. Root-owned test instances cannot share a private socket directory with other users.
+
+Plugin repair/uninstall from the main UI runs in a **detached maintenance helper**, not in a blocking spawn on the Electron thread. It asks you to fully quit TS3 (Connections → Quit, not just close the window), provides **Recheck** without killing TS3, and runs the per-user CLI script with `--gui`. The helper does not force-quit TS3 and can survive the companion exiting. The confirmation copy explains that repair/replace waits for TS3 to exit. Uninstallation is not automatic: first uninstall the plugin, then optionally remove the system package.
 
 ```bash
-sudo apt install xdg-desktop-portal xdg-desktop-portal-kde pipewire wireplumber
-# or: sudo apt install xdg-desktop-portal-gtk
+ts3-screenshare-install-plugin --gui   # GUI info; terminal confirms as the ordinary user
+ts3-screenshare-uninstall-plugin --gui
+ts3-screenshare-uninstall-plugin --yes # explicit non-interactive confirmation
+sudo apt remove ts3-screenshare
 ```
 
-Install the plugin into the TS3 client of the user who will share. Run the command as that normal user, not with `sudo`; the application menu also provides **Install TS3 ScreenShare Plugin**:
+`--gui` requires kdialog or zenity for a real confirmation. If neither exists, the script prints a visible error to xmessage/stderr and does not treat closing xmessage as consent. Cancelling a GUI/terminal confirmation exits with status 3 and changes nothing. Scripts refuse root and refuse while the current user's TS3 is running. Uninstall removes only this plugin's files and an empty icon directory; personal config/logs/cache/backups and other plugins are retained. `apt remove` removes system files but also keeps personal data.
+
+## Files and recovery
+
+- Config: `~/.config/TS3ScreenShare/config.json` (override `TS3SS_DATA_DIR`). Keys are allowlisted. Schema v2 defaults relay empty, audio off, auto-accept off, max viewers 3 (valid range 1..4). Old fixed relay addresses, legacy TURN/signal keys and old STUN defaults are not carried forward; quality/custom presets/locale are preserved. Schema v1 configs are migrated with `relayUrl: ""`.
+- Logs: `~/.config/TS3ScreenShare/logs/` (`helper.log`, `plugin.log` next to the plugin, `maintenance.log`). Helper log rotates above 2 MB to `.log.1`. Relay URLs/tokens/invite material are redacted from companion logs.
+- Cache: `~/.cache/TS3ScreenShare` (`TS3SS_LOCAL_DATA_DIR`), Electron settings/cache under `~/.config/ts3-screenshare`. Website partitions live under the Electron session data; only the selected portal origin is cleared when its address changes.
+- Plugin: `~/.ts3client/plugins/libTS3ScreenShare_linux64.so` and icons under `~/.ts3client/plugins/TS3ScreenShare_linux64/`.
+- Backups: `~/.ts3client/TS3ScreenShare-backups/`.
+
+To reset settings, quit the companion and delete `~/.config/TS3ScreenShare/config.json`; saved portal cookies/cache are under Electron's profile. `apt remove --purge` is not needed for normal removal. Never delete a backup shown in a failed-rollback message until the manual restore is verified.
+
+## Build and tests
+
+Debian 12 x86_64 build dependencies: `build-essential cmake ninja-build pkg-config git nodejs npm`, Electron dependencies listed in `build-deb.sh`, and the TS3 SDK under `third_party/ts3sdk`. Node/npm install uses `package-lock.json` (Electron 38.8.6 in the candidate). Official SDK API 26 is required (classic 32-bit `tss1_api.h` ABI).
 
 ```bash
-ts3-screenshare-install-plugin
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+cd app-linux && npm ci --no-audit --no-fund
+node scripts/prepare-web.js
+node ../tests/unit/linux_relay_v125.cjs
+bash build-deb.sh
 ```
 
-What the script does:
+`build-deb.sh` derives the package version from root CMake and checks it against `app-linux/package.json`, stages the built plugin/Electron assets, creates per-user plugin helper commands and desktop entries, and validates packaged copies against sources. It does not write `dist/` into Git. Unit checks cover URL normalization/validation, portal permissions, session partition keys, migration and atomic settings writes. See the delivered test report for which platform scenarios were actually exercised.
 
-- Refuses to run as root and refuses to replace files while TeamSpeak 3 is running as the same user. Quit completely through `Connections → Quit` first.
-- A first install only writes files and does not show a backup path. When a copy exists, it is backed up to `~/.ts3client/TS3ScreenShare-backups/plugin-<date>-<time>-<pid>/`. Only the five newest backup directories matching this script's own naming pattern are rotated; other files in that folder are never removed.
-- The plugin and its icons (`cast.png`, `live.png`) are first written to temporary files in the destination directory, verified, and atomically replaced. If copying or replacing any item fails, the previous plugin and icons are restored and the backup created by this run is removed.
-- Existing files and contents determine the result: a different installed version reports an upgrade; identical content reports a repair; a missing plugin or icon is restored and reported as repaired.
-- Installed location: `~/.ts3client/plugins/libTS3ScreenShare_linux64.so`; icons live in `~/.ts3client/plugins/TS3ScreenShare_linux64/` (`TS3_PLUGINS_DIR` overrides the plugin directory).
+## Known limitations (V1.2.5 candidate)
 
-**Upgrade:** install the newer `.deb`, quit TS3 completely, then run `ts3-screenshare-install-plugin` (or the desktop entry). **Repair the local package/companion app** with:
-
-```bash
-sudo apt install --reinstall ./ts3-screenshare_1.2.4-1_amd64.deb
-```
-
-Run `ts3-screenshare-install-plugin` again if the per-user plugin needs restoring. Reinstalling never deletes settings, logs, caches, or backups. `Plugins → TS3 ScreenShare → 插件管理 · 修复安装` (Repair installation) in TS3 also shows guidance and can reinstall the per-user plugin.
-
-Start the companion app from the application menu (**TS3 ScreenShare**) or from a terminal:
-
-```bash
-/opt/TS3ScreenShare/screenshare
-```
-
-## How to use it
-
-1. Start the companion app. It connects to the TS3 plugin socket automatically while TeamSpeak 3 is running with the plugin loaded.
-2. Connect to a server and join a channel in TeamSpeak 3. The app shows the connection and channel members.
-3. As the sharer, select **Start Sharing**, pick a screen or window in the app's dark source picker (on Wayland the desktop portal shows its own picker), then select **Start Sharing** in the preview dialog.
-4. As a viewer, select **Test Connection** on the sharer's row. After the direct connection test passes, select **Request Watch**. The sharer must approve within 60 seconds; the video then opens in the viewer window.
-5. Set TS3SS_RELAY_HOST to your own trusted HTTPS hostname before launching TeamSpeak. The relay is disabled by default.
-
-> [!WARNING]
-> **Direct sharing uses STUN without a TURN fallback.** Peers may learn each other's public IP address during connection checks; the UI does not display it and some networks cannot connect directly. The relay room gives browser invitation links direct viewing access without channel approval; keep links, tokens, and screenshots containing them private. The SFU processes video without media end-to-end encryption. See the [privacy notes](../docs/PRIVACY.md).
-
-## Permissions, privacy, and background behavior
-
-- Camera and microphone access is denied by default: page `getUserMedia` requests (audio, video, or both) are rejected. Screen capture uses `getDisplayMedia` and only accepts video-only, audio-free requests from the main frame of the app's own main window; viewer pages and other windows cannot capture.
-- Only the app's own main UI, relay shell, and relay portal windows may request autoplay, fullscreen, or controlled clipboard writes. Clipboard reads, including on remote relay pages, are denied by default. Invitation keys are not logged and diagnostics are redacted. `contextIsolation`, the renderer sandbox, and normal HTTPS certificate verification remain enabled; Node.js is not exposed to pages.
-- Capture starts only after the user selects a source and confirms **Start Sharing** again. Cancelling or closing the picker releases its thumbnails and capture request. Stopping viewing/sharing or closing a window releases the corresponding PeerConnection, audio/video tracks, encoder/decoder resources, and timers.
-- A single manually started companion instance is kept per user; launching again focuses the existing window. The plugin uses a per-TS3-PID socket and `/tmp/ts3ss-<uid>/helper-<ts3pid>.lock`; each process clears its own lock and socket on exit or failure.
-- A manually started app with no socket polls for only 30 seconds after startup (backoff 0.5, 1, 2, then 3 seconds). It then stops polling until the window is focused again. Connection failures caused by a stale socket share the same deadline and exponential backoff, so they cannot retry forever. The log records why discovery stopped.
-- A companion app launched by a TS3 plugin menu/hotkey/incoming-share event (`--pipe … --ts3pid … --background`) checks its TS3 process every 2 seconds. It closes and releases its lock when TS3 exits. After a plugin-channel disconnect it waits 1.5 seconds to reconnect, then exits if reconnecting fails or times out after 3 seconds. During repair/uninstall guidance it stays open to finish the flow. A manually started app rediscovers a temporarily disconnected plugin within the 30-second window above.
-- Resource measurements and untested items are recorded in the separate V1.2.4 test report delivered outside the repository; usage varies with hardware, desktop, and GPU.
-
-## Uninstall and maintenance
-
-For GUI guidance use `Plugins → TS3 ScreenShare → 插件管理 · 卸载插件` (Uninstall plugin) in TS3, or the application-menu entry **Uninstall TS3 ScreenShare Plugin**; the terminal sequence is:
-
-1. Save your work and quit TeamSpeak 3 completely (`Connections → Quit`, not just closing the window). The companion app never force-kills TS3.
-2. Run the command below and confirm with `y`; the GUI entry shows a confirmation dialog. Cancelling (exit code 3) changes nothing. The script rechecks that TS3 is not running and refuses root.
-
-   ```bash
-   ts3-screenshare-uninstall-plugin
-   ```
-
-   It removes only this plugin's `libTS3ScreenShare_linux64.so`, `cast.png`, and `live.png`, and removes the icon directory only when it is empty; it never recursively deletes directories. Settings, logs, caches, backups, and other TS3 plugins are preserved. Use `--yes` only for automation where removal is already confirmed.
-3. Optional: remove the companion app, system plugin copy, and desktop entries. This does not delete personal settings, logs, caches, or backups:
-
-   ```bash
-   sudo apt remove ts3-screenshare
-   ```
-4. Optional: after confirming you no longer need personal data, delete it manually:
-
-   ```bash
-   rm -rf ~/.config/TS3ScreenShare ~/.cache/TS3ScreenShare ~/.config/ts3-screenshare ~/.ts3client/TS3ScreenShare-backups
-   ```
-
-If you removed only the plugin, you can reinstall the local `.deb` and run `ts3-screenshare-install-plugin` at any time. Repair never deletes settings, logs, or backups.
-
-## Data and configuration locations
-
-| Content | Path |
-| --- | --- |
-| Settings | `~/.config/TS3ScreenShare/config.json` (`TS3SS_DATA_DIR` overrides the directory) |
-| Logs | `~/.config/TS3ScreenShare/logs/helper.log` (rotates to `helper.log.1` at 2 MB); plugin logs are under `TS3ScreenShare/logs/` in the TS3 config directory |
-| Local cache | `~/.cache/TS3ScreenShare` (`TS3SS_LOCAL_DATA_DIR` overrides the directory) |
-| Electron cache | `~/.config/ts3-screenshare` |
-| Plugin socket and runtime lock | `/tmp/ts3ss-<uid>/s-<ts3pid>.sock`, `helper-<ts3pid>.lock` (cleared on exit) |
-| Old plugin backups | `~/.ts3client/TS3ScreenShare-backups/plugin-<date>-<time>-<pid>/` (up to five) |
-
-The plugin creates the socket. When it needs to send a command (a TS3 plugin menu action, hotkey, or incoming share) and the app is not connected, it starts `/opt/TS3ScreenShare/screenshare --pipe <socket> --ts3pid <pid> --background` automatically. Launch the app from the menu for normal use.
-
-## Build locally
-
-Build dependencies on Debian 12:
-
-```bash
-sudo apt install build-essential cmake ninja-build pkg-config nodejs npm
-```
-
-The repository needs the official TS3 Plugin SDK headers under `third_party/ts3sdk/include` (ignored by Git):
-
-```bash
-git clone https://github.com/teamspeak/ts3client-pluginsdk third_party/ts3sdk
-```
-
-1. Build the plugin:
-
-   ```bash
-   cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-   cmake --build build --parallel
-   # Output: build/bin/libTS3ScreenShare_linux64.so
-   ```
-
-2. Install Electron dependencies and build the package:
-
-   ```bash
-   cd app-linux
-   npm ci --no-audit --no-fund            # needs access to github.com to download Electron
-   ./build-deb.sh                          # output: dist/ts3-screenshare_1.2.4-1_amd64.deb and .sha256
-   ```
-
-3. Run in development mode without packaging:
-
-   ```bash
-   npm run prepare-web
-   npm start        # as root, use npm run start:root (adds --no-sandbox)
-   ```
-
-The plugin and Linux companion configuration derive their version from `project(... VERSION)` in the repository-root `CMakeLists.txt`; `package.json` declares `1.2.4` as well. The TS3 plugin message protocol version is independent of the application version.
-
-## Troubleshooting
-
-- **Install or upgrade refused:** close TeamSpeak 3 completely first; the plugin shared library must not be replaced while it is loaded. The installer also refuses to run as root, because plugins live in the TS3 user's home directory.
-- **The plugin is not connected:** check that TeamSpeak 3 loaded the plugin under Settings → Plugins, and that the plugin and companion app run as the same user (the socket directory depends on the uid). If a manually started app does not connect, check whether `helper.log` records that the 30-second discovery window ended; focus the window again or reopen from the plugin menu.
-- **Cannot pick a screen on Wayland:** check that `xdg-desktop-portal` and the desktop implementation (KDE/GNOME) are running. The desktop shows a confirmation dialog on first capture.
-- **Permission denied or no sources:** rejecting camera/microphone and page clipboard reads is intentional. Screen capture can only be initiated by **Start Sharing** in the main UI.
-- **SUID sandbox error:** the `.deb` sets the setuid bit on `chrome-sandbox`. If files were copied manually, run `sudo chown root:root chrome-sandbox && sudo chmod 4755 chrome-sandbox`.
-- **Running the companion app as root:** add `--no-sandbox` manually (`/opt/TS3ScreenShare/screenshare --no-sandbox`). The plugin adds this flag when it starts the app as root. Use root only for testing; run the app as a normal user normally.
-
-## Known limitations
-
-- System audio capture is not supported in this release (video only; voice stays in TeamSpeak).
-- Linux and Windows clients use the same TS3 signaling protocol and the code accepts both platforms' plugin file names, but this V1.2.4 verification only ran on Debian 12 with an X11 virtual display and one TS3 server. Live Windows↔Linux two-way sharing and capture on a real Wayland desktop were not verified here.
-- Relay invitation links (`#watch=...`) are handled by the relay web page and require the relay server to enforce channel approval; Linux packaging does not change server behavior. One host plus four viewers, live server relay, and four simultaneous viewers were not verified in this local environment; items requiring server cooperation are listed separately.
-- Relay failure only shows an error and does not fall back to direct P2P. Camera and microphone remain disabled in the Linux companion app.
-
-## License
-
-The source code uses the [MIT license](../LICENSE). See the [third-party license list](../licenses/THIRD_PARTY_LICENSES.md).
+- Linux captures no system audio; the audio card is hidden and the protocol reports `audioSupported: false`.
+- The delivered test report is authoritative for this candidate. X11 capture and same-host two-client P2P were exercised on the V1.2.4 baseline; V1.2.5 revalidation scope is listed in the report. Wayland portal capture, Windows↔Linux live interop, four simultaneous viewers/fifth rejection, a real self-hosted LiveKit relay, and extended 20-cycle/long-duration leak tests remain unverified unless the report says otherwise.
+- The relay backend, page, LiveKit server and invitation authorization are operator-supplied. `#watch=` possession is a bearer capability at the backend; the desktop companion cannot make it revocable or require an in-app approval. A failed relay shows an error and does not silently switch to direct P2P.
+- Windows companion sources and the Windows V1.2.2 release are intentionally left untouched by this Linux candidate. Protocol compatibility with the Windows relay URL file is reviewed statically; cross-OS media signaling is not proven by Linux-only tests.

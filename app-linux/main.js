@@ -7,13 +7,14 @@ const {
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
-const { spawnSync } = require('child_process');
+const { spawn } = require('child_process');
 
 const logger = require('./lib/logger');
 const { HostConfig, VERSION } = require('./lib/config');
 const { PipeClient } = require('./lib/pipe-client');
 const {
-  RELAY_URL, RELAY_BASE_PATH, RELAY_KEY_RE, isPortalUrl, isPortalPageUrl, isPortalOrigin, parseRelayAddress
+  RELAY_KEY_RE, normalizeRelayUrl, isPortalPageUrl, isPortalOrigin, isWatchUrl, isAllowedPortalNavigation, parseRelayAddress,
+  siteForUrl
 } = require('./lib/relay-config');
 
 const LOCAL_URL = 'app://ts3ss/index.html';
@@ -55,6 +56,9 @@ if (process.platform === 'linux') {
 app.commandLine.appendSwitch('class', 'ts3-screenshare');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('password-store', 'basic');
+// Do not contact Chromium background services (component updates, variations, etc.).
+// A relay server is contacted only after the user has saved its address.
+app.commandLine.appendSwitch('disable-background-networking');
 
 // 自定义安全协议 app://ts3ss/ 映射到本地 wwwroot（对应 WebView2 的 ts3ss.local 虚拟主机）
 protocol.registerSchemesAsPrivileged([{
@@ -80,6 +84,10 @@ let mainWin = null;
 let relayWin = null;
 let relayViewWC = null;
 let relayKey = null;
+let relaySite = null;
+let relaySession = null;
+let relayActivity = false;
+let relayViewCleanup = [];
 let config = null;
 let pipe = null;
 let webReady = false;
@@ -159,16 +167,12 @@ function isRelayShellUrl(raw) {
 }
 
 function sanitizeLogText(text) {
+  // Logs/reports must never include configured server addresses, invite keys, tokens or credentials.
   return String(text || '')
-    .replace(/([?&#]watch=)[A-Za-z0-9_-]{8,}/g, '$1***')
-    .replace(/("key"\s*:\s*")[A-Za-z0-9_-]{8,}(")/g, '$1***$2')
-    .replace(/(#watch=)[A-Za-z0-9_-]{8,}/g, '$1***');
-}
-
-function closeRelayWindow() {
-  if (relayWin && !relayWin.isDestroyed()) {
-    try { relayWin.close(); } catch (e) { /* ignore */ }
-  }
+    .replace(/\bhttps?:\/\/[^\s\"'<>]+/gi, '[URL 已隐藏]')
+    .replace(/[?&#](?:watch|invite|key|token|access_token|password)=[^\s&]+/gi, '[敏感参数已隐藏]')
+    .replace(/("(?:key|invite|token|password|secret|authorization)"\s*:\s*")[^"]+(")/gi, '$1***$2')
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[JWT 已隐藏]');
 }
 
 function createMainWindow() {
@@ -280,12 +284,36 @@ function handleWebMessage(raw) {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
   const type = typeof msg.type === 'string' ? msg.type : '';
   switch (type) {
-    case 'save_relay':
-      postToJs(JSON.stringify({type:'relay_config',url:RELAY_URL,error:'Linux 开发版请设置 TS3SS_RELAY_HOST 后重启 TS3。'}));
+    case 'relay_activity':
+      if (typeof msg.active === 'boolean') relayActivity = msg.active;
       break;
+    case 'save_relay': {
+      const display = (r) => postToJs(JSON.stringify({ type: 'relay_config', url: r.url, saved: !!r.saved, error: r.error || '' }));
+      const current = config.getRelayUrl();
+      if (relayActivity || (relayWin && !relayWin.isDestroyed())) {
+        display({ url: current, saved: false, error: '请先结束共享、观看或待处理的申请，再修改转发地址。' });
+        break;
+      }
+      const old = current;
+      const result = config.setRelayUrl(msg.url);
+      if (!result.ok) {
+        logger.info('转发地址保存被拒绝：格式无效或写入失败');
+        display({ url: current, saved: false, error: result.error });
+        break;
+      }
+      if (old !== result.url) {
+        // Address changed or cleared: close the old window, reject handlers and wipe only that origin's login cache.
+        deactivateRelaySite();
+        logger.info('自建转发设置已更新 configured=' + (result.url ? 'yes' : 'no'));
+      } else {
+        logger.info('自建转发设置已保存 configured=' + (result.url ? 'yes' : 'no'));
+      }
+      display({ url: result.url, saved: true, error: '' });
+      break;
+    }
     case 'ready': {
       webReady = true;
-      postToJs(JSON.stringify({type:'relay_config',url:RELAY_URL}));
+      postToJs(JSON.stringify({type:'relay_config',url:config.getRelayUrl(),saved:false,error:''}));
       if (mainWin && !mainWin.isDestroyed()) {
         while (preReady.length > 0) {
           try { mainWin.webContents.send('webview-message', preReady.shift()); } catch (e) { /* ignore */ }
@@ -349,7 +377,7 @@ function handleWebMessage(raw) {
     case 'open_relay': {
       let relayK = null;
       if (msg.key !== undefined && msg.key !== null && msg.key !== '') {
-        if (typeof msg.key !== 'string' || !RELAY_KEY_RE.test(msg.key)) { logger.info('拒绝格式非法的中转邀请参数'); break; }
+        if (typeof msg.key !== 'string' || !RELAY_KEY_RE.test(msg.key)) { logger.info('拒绝格式非法的转发邀请参数'); break; }
         relayK = msg.key;
       }
       showRelayWindow(relayK);
@@ -362,41 +390,137 @@ function handleWebMessage(raw) {
   }
 }
 
-// ---- 中转窗口（对应 C# RelayWindow） ----
-function guardRelayWebContents(wc) {
-  const check = (event, url) => {
-    if (!isPortalPageUrl(url)) { event.preventDefault(); return; }
-    if (relayKey != null && parseRelayAddress(url) !== relayKey) { event.preventDefault(); return; }
-    // 导航开始：清空地址栏（对应 C# NavigationStarting）
-    if (relayWin && !relayWin.isDestroyed() && relayKey == null) {
-      relayWin.webContents.send('relay-address', '');
-      postToJs('{"type":"cast_address","key":""}');
-    }
+// ---- 中继窗口：按规范化站点隔离会话，权限/导航/IPC 全部绑定到当前站点和角色 ----
+// No relay URL is read from the environment or has a default. Only the saved user setting is used.
+function sameSession(a, b) {
+  return !!a && !!b && (a === b || (a.storagePath && b.storagePath && a.storagePath === b.storagePath));
+}
+
+function clearRelayViewCleanup() {
+  for (const [wc, event, fn] of relayViewCleanup) {
+    try { wc.removeListener(event, fn); } catch (e) { /* wc may be gone */ }
+  }
+  relayViewCleanup = [];
+}
+
+function closeRelayWindow() {
+  clearRelayViewCleanup();
+  const win = relayWin;
+  if (win && !win.isDestroyed()) { try { win.close(); } catch (e) { try { win.destroy(); } catch (ee) { /* ignore */ } } }
+}
+
+function revokeRelaySession(ses) {
+  if (!ses) return;
+  for (const method of ['setPermissionRequestHandler', 'setPermissionCheckHandler', 'setDisplayMediaRequestHandler']) {
+    try { if (typeof ses[method] === 'function') ses[method](null); } catch (e) { /* best effort */ }
+  }
+  // Changing/clearing the saved site invalidates that site's login cache. The session is origin-isolated,
+  // so data belonging to any other site is not touched.
+  try { Promise.resolve(ses.clearStorageData()).catch(() => {}); } catch (e) { /* ignore */ }
+  try { Promise.resolve(ses.clearCache()).catch(() => {}); } catch (e) { /* ignore */ }
+}
+
+function deactivateRelaySite() {
+  const hadWindow = !!(relayWin && !relayWin.isDestroyed());
+  closeRelayWindow();
+  clearRelayViewCleanup();
+  relayViewWC = null;
+  const oldSession = relaySession;
+  relaySite = null;
+  relaySession = null;
+  revokeRelaySession(oldSession);
+  if (hadWindow && !closing) postToJs('{"type":"cast_closed"}');
+}
+
+function activateRelaySite() {
+  const configured = normalizeRelayUrl(config ? config.getRelayUrl() : '');
+  if (!configured) {
+    if (relaySite || relaySession || relayWin) deactivateRelaySite();
+    return null;
+  }
+  if (relaySite && relaySession && relaySite.url === configured) return { site: relaySite, ses: relaySession };
+  if (relaySite || relaySession || relayWin) deactivateRelaySite();
+  const site = siteForUrl(configured);
+  if (!site) return null;
+  const ses = session.fromPartition(site.partition);
+  relaySite = site;
+  relaySession = ses;
+  setupPermissions(ses, 'portal', site);
+  return { site, ses };
+}
+
+function addRelayViewListener(wc, event, fn) {
+  wc.on(event, fn);
+  relayViewCleanup.push([wc, event, fn]);
+}
+
+function guardRelayWebContents(wc, site, roleKey, win) {
+  const current = () => relaySite === site && sameSession(relaySession, wc.session) &&
+    relayWin === win && !win.isDestroyed() && relayViewWC === wc && !wc.isDestroyed();
+  const clearSharedAddress = () => {
+    if (roleKey !== null) return;
+    if (relayWin && !relayWin.isDestroyed()) relayWin.webContents.send('relay-address', '');
+    if (!closing) postToJs('{"type":"cast_address","key":""}');
   };
-  wc.on('will-navigate', check);
-  wc.on('will-redirect', check);
+  const checkMainNavigation = (event, url) => {
+    if (!current() || !isAllowedPortalNavigation(url, site.url, roleKey)) { event.preventDefault(); return; }
+    clearSharedAddress();
+  };
+  addRelayViewListener(wc, 'will-navigate', checkMainNavigation);
+  addRelayViewListener(wc, 'will-redirect', checkMainNavigation);
+  addRelayViewListener(wc, 'will-frame-navigate', (event, url, _inPlace, isMainFrame) => {
+    if (!current()) { event.preventDefault(); return; }
+    if (isMainFrame !== false) { if (!isAllowedPortalNavigation(url, site.url, roleKey)) event.preventDefault(); return; }
+    // Login forms may use same-origin frames; third-party frames must never inherit the portal preload/session.
+    let origin = '';
+    try { const u = new URL(url); if (u.protocol === 'https:' && !u.username && !u.password) origin = u.origin; } catch (e) { /* invalid */ }
+    if (origin !== site.origin) event.preventDefault();
+  });
   wc.setWindowOpenHandler(() => ({ action: 'deny' }));
-  wc.on('will-attach-webview', (event) => { event.preventDefault(); });
-  wc.on('devtools-opened', () => { try { wc.closeDevTools(); } catch (e) { /* ignore */ } });
+  addRelayViewListener(wc, 'will-attach-webview', (event) => { event.preventDefault(); });
+  addRelayViewListener(wc, 'before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    const key = String(input.key || '');
+    if (key === 'F12' || key === 'F5') { event.preventDefault(); return; }
+    if (input.control && ['+', '-', '=', '0', 'r', 'R'].includes(key)) event.preventDefault();
+    if (input.control && input.shift && ['I', 'i', 'J', 'j', 'C', 'c'].includes(key)) event.preventDefault();
+  });
+  addRelayViewListener(wc, 'devtools-opened', () => { try { wc.closeDevTools(); } catch (e) { /* ignore */ } });
+  addRelayViewListener(wc, 'destroyed', () => {
+    if (relayViewWC === wc) relayViewWC = null;
+    if (relaySite === site) clearRelayViewCleanup();
+  });
 }
 
 function showRelayWindow(key) {
-  if (!RELAY_URL) { postToJs('{"type":"cast_closed"}'); return; }
-  if (relayWin && !relayWin.isDestroyed()) {
-    if (relayWin.isMinimized()) relayWin.restore();
-    relayWin.show();
-    relayWin.focus();
+  const activated = activateRelaySite();
+  if (!activated) {
+    logger.info('未配置自建转发地址，拒绝打开服务器转发窗口');
+    postToJs('{"type":"cast_closed"}');
     return;
   }
-  if (key != null && !RELAY_KEY_RE.test(key)) return;
-  relayKey = key;
+  const { site, ses } = activated;
+  const roleKey = key == null ? null : key;
+  if (roleKey !== null && (typeof roleKey !== 'string' || !RELAY_KEY_RE.test(roleKey))) return;
+  if (relayWin && !relayWin.isDestroyed()) {
+    if (relaySite === site && relayKey === roleKey) {
+      if (relayWin.isMinimized()) relayWin.restore();
+      relayWin.show();
+      relayWin.focus();
+      return;
+    }
+    closeRelayWindow();
+  }
+  relayKey = roleKey;
   relayViewWC = null;
+  clearRelayViewCleanup();
   const shellPreload = path.join(APP_DIR, 'relay-shell-preload.js');
   const relayPreload = path.join(APP_DIR, 'relay-preload.js');
-  relayWin = new BrowserWindow({
+  const shellUrl = pathToFileURL(path.join(APP_DIR, 'relay-shell.html')).toString();
+  const win = new BrowserWindow({
     width: 1040,
     height: 780,
-    title: key == null ? 'TS3 ScreenShare · 服务器转发' : 'TS3 ScreenShare · 观看投屏',
+    title: roleKey === null ? 'TS3 ScreenShare · 服务器转发' : 'TS3 ScreenShare · 观看投屏',
     backgroundColor: '#101a28',
     autoHideMenuBar: true,
     webPreferences: {
@@ -408,60 +532,74 @@ function showRelayWindow(key) {
       backgroundThrottling: false
     }
   });
-  if (key != null) relayWin.maximize();
-  relayWin.webContents.on('will-attach-webview', (event, webPreferences, params) => {
-    // 强制 webview 使用本程序受控 preload 与隔离设置
+  relayWin = win;
+  if (roleKey !== null) win.maximize();
+  win.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+    if (relayWin !== win || relaySite !== site || relaySession !== ses) { event.preventDefault(); return; }
+    // Force the controlled preload and sandbox; the guest is pinned to this exact origin and role.
     delete webPreferences.preloadURL;
     webPreferences.preload = relayPreload;
     webPreferences.nodeIntegration = false;
+    webPreferences.nodeIntegrationInSubFrames = false;
     webPreferences.contextIsolation = true;
     webPreferences.sandbox = true;
-    if (!isPortalPageUrl(params.src)) { event.preventDefault(); return; }
-    if (key != null && parseRelayAddress(params.src) !== key) { event.preventDefault(); return; }
+    webPreferences.webSecurity = true;
+    webPreferences.allowRunningInsecureContent = false;
+    webPreferences.webviewTag = false;
+    if (!params || params.partition !== site.partition) { event.preventDefault(); return; }
+    if (roleKey === null) {
+      if (!isPortalPageUrl(params.src, site.url)) { event.preventDefault(); return; }
+    } else if (!isWatchUrl(params.src, site.url, roleKey)) { event.preventDefault(); return; }
   });
-  relayWin.webContents.on('did-attach-webview', (_event, wc) => {
+  win.webContents.on('did-attach-webview', (_event, wc) => {
+    if (relayWin !== win || relaySite !== site || !sameSession(wc.session, ses)) {
+      try { wc.destroy(); } catch (e) { /* ignore */ }
+      return;
+    }
     relayViewWC = wc;
-    guardRelayWebContents(wc);
+    guardRelayWebContents(wc, site, roleKey, win);
   });
-  relayWin.webContents.on('will-navigate', (event, url) => {
-    if (url !== pathToFileURL(path.join(APP_DIR, 'relay-shell.html')).toString()) event.preventDefault();
+  win.webContents.on('will-navigate', (event, url) => { if (url !== shellUrl) event.preventDefault(); });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('did-finish-load', () => {
+    if (relayWin !== win || win.isDestroyed() || relaySite !== site) return;
+    win.webContents.send('relay-init', {
+      url: roleKey === null ? site.url : site.url + '#watch=' + roleKey,
+      showBar: roleKey === null,
+      partition: site.partition
+    });
   });
-  relayWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  relayWin.webContents.on('did-finish-load', () => {
-    if (!relayWin || relayWin.isDestroyed()) return;
-    const init = {
-      url: key == null ? RELAY_URL : RELAY_URL + '#watch=' + key,
-      showBar: key == null
-    };
-    relayWin.webContents.send('relay-init', init);
-  });
-  relayWin.on('closed', () => {
+  win.on('closed', () => {
+    if (relayWin !== win) return;
+    clearRelayViewCleanup();
     relayWin = null;
     relayViewWC = null;
     relayKey = null;
     if (!closing) postToJs('{"type":"cast_closed"}');
   });
-  relayWin.loadFile(path.join(APP_DIR, 'relay-shell.html')).catch((err) => logger.error('加载中转窗口失败: ' + (err && err.message)));
+  win.loadFile(path.join(APP_DIR, 'relay-shell.html')).catch(() => logger.error('加载转发窗口失败'));
 }
 
 ipcMain.on('relay-home', (event) => {
-  if (!relayWin || relayWin.isDestroyed() || event.sender !== relayWin.webContents) return;
-  if (!relayViewWC || relayViewWC.isDestroyed()) return;
-  relayViewWC.loadURL(RELAY_URL).catch((err) => logger.error('返回转发页失败: ' + (err && err.message)));
+  if (!relayWin || relayWin.isDestroyed() || !relaySite || !relayViewWC || relayViewWC.isDestroyed()) return;
+  if (event.sender !== relayWin.webContents || event.senderFrame !== relayWin.webContents.mainFrame) return;
+  if (relayKey !== null || !sameSession(relayViewWC.session, relaySession)) return;
+  relayViewWC.loadURL(relaySite.url).catch(() => logger.error('返回转发页失败'));
 });
 
 ipcMain.on('relay-message', (event, address) => {
-  if (!relayViewWC || relayViewWC.isDestroyed() || event.sender !== relayViewWC) return;
-  if (typeof address !== 'string' || address.length > 250) return;
-  if (!isPortalPageUrl(relayViewWC.getURL())) return;
-  if (relayKey != null) return; // 观看窗口中不接受地址回传
+  if (!relaySite || !relaySession || !relayWin || relayWin.isDestroyed()) return;
+  if (!relayViewWC || relayViewWC.isDestroyed() || event.sender !== relayViewWC || event.senderFrame !== relayViewWC.mainFrame) return;
+  if (!sameSession(relayViewWC.session, relaySession) || relayKey !== null) return;
+  if (typeof address !== 'string' || address.length > 400) return;
+  // A guest on a login/other page may not publish an invite. Only the exact configured share page may.
+  if (!isPortalPageUrl(relayViewWC.getURL(), relaySite.url)) return;
   let key = '';
   if (address !== '') {
-    const parsed = parseRelayAddress(address);
-    if (!parsed) return;
-    key = parsed;
+    key = parseRelayAddress(address, relaySite.url);
+    if (!key) return;
   }
-  if (relayWin && !relayWin.isDestroyed()) relayWin.webContents.send('relay-address', address);
+  relayWin.webContents.send('relay-address', address);
   postToJs('{"type":"cast_address","key":' + JSON.stringify(key) + '}');
 });
 
@@ -633,42 +771,40 @@ function setupCaptureHandler(ses, guard) {
   }, { useSystemPicker: true });
 }
 
-function setupPermissions(ses, mode) {
+function setupPermissions(ses, mode, site) {
+  const activeSite = () => mode === 'portal' && !!site && relaySite === site && sameSession(relaySession, ses);
   const trustedMain = (wc) => mode === 'default' && !!wc && !!mainWin && !mainWin.isDestroyed() &&
     wc === mainWin.webContents && isLocalPage(wc.getURL());
   const trustedShell = (wc) => mode === 'default' && !!wc && !!relayWin && !relayWin.isDestroyed() &&
     wc === relayWin.webContents && isRelayShellUrl(wc.getURL());
-  const trustedPortal = (wc) => mode === 'portal' && !!wc && wc === relayViewWC && !wc.isDestroyed() &&
-    isPortalPageUrl(wc.getURL());
-  // 允许屏幕采集的两个受控文档：主界面 index.html；服务器转发页仅在“共享者”窗口（无 watch key）。
-  // 观看窗口 relayKey 非空，永远不能采集；页面内摄像头/麦克风 getUserMedia 也永远不采集。
+  const trustedPortal = (wc) => activeSite() && !!wc && wc === relayViewWC && !wc.isDestroyed() &&
+    sameSession(wc.session, ses) && isAllowedPortalNavigation(wc.getURL(), site.url, relayKey);
+  // Only two controlled documents may capture: the local main page, or the exact share page for the active site
+  // opened in the sharer window (no watch key). Viewers/login pages can never capture; camera/mic are always denied.
   const trustedCapture = (wc) => {
     if (mode === 'default') return trustedMain(wc);
-    return trustedPortal(wc) && relayKey === null;
+    return trustedPortal(wc) && relayKey === null && isPortalPageUrl(wc.getURL(), site.url);
   };
   const mainFrameOk = (details) => !details || details.isMainFrame !== false;
-  const requestOriginOk = (pageUrl, wc) => {
-    if (mode === 'default') return trustedMain(wc);
-    return trustedPortal(wc) && (relayKey === null) && isPortalPageUrl(pageUrl);
-  };
+  const portalOriginOk = (origin) => activeSite() && isPortalOrigin(origin, site.url);
 
   ses.setPermissionRequestHandler((wc, permission, callback, details) => {
-    const pageUrl = wc && wc.getURL ? wc.getURL() : '';
     let allowed = false;
     if (permission === 'clipboard-sanitized-write') {
       allowed = trustedMain(wc) || trustedShell(wc) || trustedPortal(wc);
     } else if (permission === 'autoplay' || permission === 'fullscreen') {
       allowed = trustedMain(wc) || trustedPortal(wc);
     } else if (permission === 'media') {
-      // 实测 Electron 38 Linux：getDisplayMedia 的权限请求是 media 且 details.mediaTypes=[]；
-      // getUserMedia 摄像头/麦克风则是 mediaTypes=["video"]/["audio"]（或两者）。只放行屏幕采集，
-      // 摄像头/麦克风一律默认拒绝。display-capture 是独立的屏幕采集权限，同样只允许受控页面。
+      // Electron 38 Linux: getDisplayMedia emits mediaTypes=[]; getUserMedia emits non-empty audio/video kinds.
+      // Empty kinds alone are not consent: require the exact local main frame or the exact sharer portal page.
       const kinds = details && Array.isArray(details.mediaTypes) ? details.mediaTypes : null;
-      allowed = mainFrameOk(details) && requestOriginOk(pageUrl, wc) && kinds !== null && kinds.length === 0;
+      const page = wc && wc.getURL ? wc.getURL() : '';
+      allowed = mainFrameOk(details) && kinds !== null && kinds.length === 0 &&
+        (mode === 'default' ? trustedMain(wc) : (trustedCapture(wc) && isPortalPageUrl(page, site.url)));
     } else if (permission === 'display-capture') {
       allowed = mainFrameOk(details) && trustedCapture(wc);
     }
-    // 其余权限（clipboard-read、geolocation、notifications、midi、hid、serial 等）默认拒绝。
+    // clipboard-read, camera, microphone, geolocation, notifications, USB/serial/HID etc. are denied by default.
     logger.info('权限请求 permission=' + permission + ' allowed=' + allowed +
       (permission === 'media' ? ' mediaTypes=' + JSON.stringify((details && details.mediaTypes) || []) : ''));
     callback(allowed);
@@ -676,39 +812,33 @@ function setupPermissions(ses, mode) {
 
   ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
     const frameOk = mainFrameOk(details);
+    const originOk = mode === 'default' ? true : portalOriginOk(requestingOrigin);
+    if (!frameOk || !originOk) return false;
     if (permission === 'clipboard-sanitized-write') {
-      return frameOk && (trustedMain(wc) || trustedShell(wc) || trustedPortal(wc));
+      return trustedMain(wc) || trustedShell(wc) || trustedPortal(wc);
     }
     if (permission === 'autoplay' || permission === 'fullscreen') {
-      return frameOk && (trustedMain(wc) || trustedPortal(wc));
+      return trustedMain(wc) || trustedPortal(wc);
     }
-    if (permission === 'display-capture') {
-      return frameOk && trustedCapture(wc);
-    }
-    if (permission === 'media') {
-      // 权限检查对摄像头和麦克风都返回 false。Electron 对 getDisplayMedia 会继续走
-      // setDisplayMediaRequestHandler；屏幕画面只由该受控 handler 的用户选择结果授予。
-      return false;
-    }
-    // clipboard-read 及其他权限一律拒绝。第三方/跨域子帧不满足 trusted* 的 webContents 与主帧校验。
+    if (permission === 'display-capture') return trustedCapture(wc);
+    // Camera/mic and all other checks are denied. getDisplayMedia proceeds to the controlled capture handler.
     return false;
   });
 
   setupCaptureHandler(ses, (request) => {
+    if (!activeSite() && mode === 'portal') return false;
     const requester = request && request.frame ? request.frame : null;
     const target = mode === 'default'
       ? (mainWin && !mainWin.isDestroyed() ? mainWin.webContents : null)
-      : (trustedPortal(relayViewWC) && relayKey === null ? relayViewWC : null);
-    if (!target || !trustedCapture(target)) return false;
-    if (!requester || requester !== target.mainFrame) return false;
+      : (trustedCapture(relayViewWC) ? relayViewWC : null);
+    if (!target || !trustedCapture(target) || !requester || requester !== target.mainFrame) return false;
     if (request && (request.videoRequested !== true || request.audioRequested !== false)) return false;
     return true;
   });
 }
 function setupSession() {
   setupPermissions(session.defaultSession, 'default');
-  // 中转页在独立 persist:relay 分区里运行，权限必须单独声明
-  setupPermissions(session.fromPartition('persist:relay'), 'portal');
+  // Portal sessions are created lazily per normalized origin when a relay window opens; no pre-connection.
 }
 
 // ---- 插件 Unix Socket 客户端 ----
@@ -724,6 +854,7 @@ let ts3WatchTimer = null;
 let connectedTs3Pid = 0;
 let maintenanceMode = '';
 let maintenanceBusy = false;
+let maintenanceProc = null;
 let discoverDeadline = 0;
 const DISCOVERY_WINDOW_MS = 30000;
 
@@ -949,13 +1080,13 @@ function connectPipe(sockPath) {
           logger.info('重新连接 TS3 插件通道失败: ' + (w && w.message ? w.message : String(w)));
           pipe = null;
           try { retry.stop(); } catch (e) { /* ignore */ }
-          if (!closing) forceExit();
+          if (!closing && !maintenanceMode) forceExit();
         });
         retry.on('disconnected', (w) => {
           if (pipe !== retry) return;
           logger.info('插件连接再次中断: ' + (w && w.message ? w.message : String(w)));
           postPipeStatus(false);
-          if (!closing) forceExit();
+          if (!closing && !maintenanceMode) forceExit();
         });
         retry.on('line', (line) => handlePipeLine(line));
         retry.start();
@@ -1005,95 +1136,82 @@ function maintenanceTs3Running() {
   return pid > 0 && pidAlive(pid);
 }
 
-async function runMaintenance(action) {
+function findDialogTool() {
+  const dirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const name of ['kdialog', 'zenity', 'xmessage']) {
+    for (const dir of dirs) {
+      try {
+        const st = fs.statSync(path.join(dir, name));
+        if (st.isFile() && (st.mode & 0o111)) return name;
+      } catch (e) { /* next */ }
+    }
+  }
+  return '';
+}
+
+function runMaintenance(action) {
   if (maintenanceBusy || closing) return;
+  if (action !== 'repair_install' && action !== 'uninstall_plugin') return;
   const isRepair = action === 'repair_install';
   maintenanceBusy = true;
   maintenanceMode = action;
   showFromBackground();
   logger.info('维护命令 action=' + action);
-  try {
-    if (!isRepair) {
-      let r = await maintenanceDialog({
-        type: 'warning',
-        title: '卸载 TS3 ScreenShare 插件',
-        message: '请先退出 TeamSpeak 3，再确认卸载插件',
-        detail: '卸载顺序：\n1. 完全退出 TeamSpeak 3（Connections → Quit，不是只关闭窗口）\n2. 点击“继续卸载插件”，在确认框中确认移除当前用户的插件\n3. 可选：在终端卸载系统辅助程序：sudo apt remove ts3-screenshare\n\n只移除插件时，你的配置、日志、缓存和旧版本备份都会保留。\n本程序不会强制结束 TeamSpeak 3。',
-        buttons: ['继续卸载插件…', '取消'],
-        defaultId: 1,
-        cancelId: 1
-      });
-      if (r.response !== 0) { logger.info('用户取消卸载插件引导'); return; }
-      while (maintenanceTs3Running()) {
-        r = await maintenanceDialog({
-          type: 'warning',
-          title: '请退出 TeamSpeak 3',
-          message: '检测到 TeamSpeak 3 仍在运行',
-          detail: '请在 TeamSpeak 3 中选择 Connections → Quit 完全退出，然后点击“重新检测”。\n为避免损坏正在加载的插件，本程序不会强制结束 TeamSpeak 3。',
-          buttons: ['重新检测', '取消'],
-          defaultId: 0,
-          cancelId: 1
-        });
-        if (r.response !== 0) { logger.info('用户取消等待 TS3 退出'); return; }
-      }
-      const script = '/usr/bin/ts3-screenshare-uninstall-plugin';
-      if (!fs.existsSync(script)) {
-        await maintenanceDialog({ type: 'error', title: 'TS3 ScreenShare', message: '缺少卸载脚本', detail: '未找到 ' + script + '。请重新安装 ts3-screenshare 软件包后在终端运行 ts3-screenshare-uninstall-plugin。', buttons: ['确定'] });
-        return;
-      }
-      // 脚本自己使用 kdialog/zenity 显示独立确认框；--yes 不在这里使用，必须让用户确认。
-      const result = spawnSync(script, ['--gui'], { stdio: 'ignore', timeout: 300000 });
-      if (result && result.error) logger.error('启动卸载脚本失败: ' + result.error.message);
-      else logger.info('卸载脚本退出 status=' + (result ? result.status : 'unknown'));
-      if (result && result.status === 0) {
-        await maintenanceDialog({
-          type: 'info',
-          title: 'TS3 ScreenShare',
-          message: '当前用户的插件已卸载',
-          detail: '配置、日志、缓存和旧版本备份均已保留，其他 TS3 插件未受影响。\n\n如需继续卸载辅助程序与系统软件包，请在终端运行：\n\nsudo apt remove ts3-screenshare\n\n该命令不会删除 ~/.config/TS3ScreenShare、日志、缓存或备份。',
-          buttons: ['完成']
-        });
-      }
-    } else {
-      const r = await maintenanceDialog({
-        type: 'info',
-        title: '修复安装 TS3 ScreenShare',
-        message: '修复安装说明',
-        detail: '修复不会删除配置、日志与备份。\n\n① 重新安装当前用户的 TS3 插件（无需 root，需要先完全退出 TeamSpeak 3）：\n点击“重新安装插件…”，程序会检测 TS3 是否已退出，再调用 ts3-screenshare-install-plugin。\n\n② 重新安装系统辅助程序（本地 .deb 重装）：在终端进入 .deb 所在目录后运行：\n\nsudo apt install --reinstall ./ts3-screenshare_1.2.4-1_amd64.deb\n\n重装完成后如插件未自动更新，请重新启动一次本程序。',
-        buttons: ['重新安装插件…', '取消'],
-        defaultId: 1,
-        cancelId: 1
-      });
-      if (r.response !== 0) { logger.info('用户取消修复插件'); return; }
-      while (maintenanceTs3Running()) {
-        const w = await maintenanceDialog({
-          type: 'warning',
-          title: '请退出 TeamSpeak 3',
-          message: '检测到 TeamSpeak 3 仍在运行',
-          detail: '请选择 Connections → Quit 完全退出 TeamSpeak 3，然后点击“重新检测”。\n为避免替换正在加载的共享库，本程序不会强制结束 TeamSpeak 3。',
-          buttons: ['重新检测', '取消'],
-          defaultId: 0,
-          cancelId: 1
-        });
-        if (w.response !== 0) { logger.info('用户取消等待 TS3 退出'); return; }
-      }
-      const script = '/usr/bin/ts3-screenshare-install-plugin';
-      if (!fs.existsSync(script)) {
-        await maintenanceDialog({ type: 'error', title: 'TS3 ScreenShare', message: '缺少插件安装脚本', detail: '未找到 ' + script + '。请先执行 sudo apt install --reinstall ./ts3-screenshare_1.2.4-1_amd64.deb 重新安装软件包。', buttons: ['确定'] });
-        return;
-      }
-      const result = spawnSync(script, ['--gui'], { stdio: 'ignore', timeout: 300000 });
-      if (result && result.error) logger.error('启动插件安装脚本失败: ' + result.error.message);
-      else logger.info('安装脚本退出 status=' + (result ? result.status : 'unknown'));
-    }
-  } catch (err) {
-    logger.error('维护流程异常: ' + (err && err.message ? err.message : String(err)));
-  } finally {
+  const script = isRepair ? '/usr/bin/ts3-screenshare-install-plugin' : '/usr/bin/ts3-screenshare-uninstall-plugin';
+  const finish = () => {
     maintenanceBusy = false;
     maintenanceMode = '';
     if (forcedPipe && !maintenanceTs3Running()) setImmediate(() => { try { forceExit(); } catch (e) { /* ignore */ } });
+  };
+  if (process.getuid && process.getuid() === 0) {
+    logger.info('拒绝以 root 身份维护普通用户的插件');
+    maintenanceDialog({ type: 'error', title: 'TS3 ScreenShare', message: '请不要以 root 运行维护流程', detail: '请从实际运行 TeamSpeak 3 的普通桌面用户启动本程序，再通过菜单执行修复或卸载。', buttons: ['确定'] }).then(finish, finish);
+    return;
   }
+  if (!findDialogTool()) {
+    logger.error('缺少图形对话框工具，无法显示维护确认');
+    maintenanceDialog({ type: 'error', title: 'TS3 ScreenShare · 无法显示维护确认', message: '系统中未找到 kdialog、zenity 或 xmessage', detail: '请安装 zenity 或 kdialog 后重试，例如：sudo apt install zenity\n也可以在终端运行：\n' + script + ' --gui', buttons: ['确定'] }).then(finish, finish);
+    return;
+  }
+  if (!fs.existsSync(script)) {
+    logger.error('缺少维护脚本 ' + script);
+    maintenanceDialog({ type: 'error', title: 'TS3 ScreenShare', message: isRepair ? '缺少插件安装脚本' : '缺少卸载脚本', detail: '未找到 ' + script + '。\n\n请重新安装 ts3-screenshare 软件包：\nsudo apt install --reinstall ./ts3-screenshare_' + VERSION + '-1_amd64.deb', buttons: ['确定'] }).then(finish, finish);
+    return;
+  }
+  const maintScript = path.join(APP_DIR, 'maintenance.js');
+  if (!fs.existsSync(maintScript)) {
+    logger.error('缺少独立维护进程脚本');
+    maintenanceDialog({ type: 'error', title: 'TS3 ScreenShare', message: '缺少维护组件', detail: '未找到 ' + maintScript + '。请重新安装 ts3-screenshare_' + VERSION + '-1_amd64.deb。', buttons: ['确定'] }).then(finish, finish);
+    return;
+  }
+  // Independent ordinary-user process: it owns all confirmation dialogs and may outlive both TS3 and this companion.
+  // No blocking dialog/spawnSync is used here; the main process event loop stays responsive.
+  let child;
+  try {
+    child = spawn(process.execPath, [maintScript, '--action', action, '--version', VERSION, '--ts3pid', String(maintenanceTs3Pid()), '--log', path.join(logger.logDir(), 'maintenance.log')], {
+      detached: true,
+      stdio: 'ignore',
+      env: Object.assign({}, process.env, { ELECTRON_RUN_AS_NODE: '1' })
+    });
+  } catch (err) {
+    logger.error('启动独立维护进程失败: ' + (err && err.code ? err.code : String(err)));
+    maintenanceDialog({ type: 'error', title: 'TS3 ScreenShare', message: '无法启动维护流程', detail: '请检查安装完整性，或在终端运行 ' + script + ' --gui。', buttons: ['确定'] }).then(finish, finish);
+    return;
+  }
+  maintenanceProc = child;
+  child.once('error', (err) => {
+    logger.error('独立维护进程错误: ' + (err && err.message ? err.message : String(err)));
+    if (maintenanceProc === child) maintenanceProc = null;
+    finish();
+  });
+  child.once('exit', (code) => {
+    logger.info('独立维护进程结束 code=' + code);
+    if (maintenanceProc === child) maintenanceProc = null;
+    finish();
+  });
+  child.unref();
 }
+
 function handlePipeLine(line) {
   if (typeof line !== 'string' || !line || line.length > 262144) return;
   let type = '';
@@ -1153,7 +1271,11 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   createMainWindow();
 
   ipcMain.on('webview-message', (event, raw) => {
-    if (!mainWin || mainWin.isDestroyed() || event.sender !== mainWin.webContents) return;
+    if (!mainWin || mainWin.isDestroyed() || !mainWin.webContents || event.sender !== mainWin.webContents) return;
+    // Only the local top-level UI may change configuration. Subframes, relay portals and other windows are rejected.
+    let frameOk = false;
+    try { frameOk = event.senderFrame === mainWin.webContents.mainFrame && isLocalPage(event.senderFrame.url); } catch (e) { frameOk = false; }
+    if (!frameOk) return;
     handleWebMessage(raw);
   });
 
