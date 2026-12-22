@@ -139,16 +139,16 @@ public class Ts3DllCheck {
 }
 
 # 5. 产物完整性
-$appExe = Join-Path $Root 'build\app-125\ScreenShare.exe'
-$appOk = (Test-Path $appExe) -and (Test-Path (Join-Path $Root 'build\app-125\wwwroot\index.html')) -and (Test-Path (Join-Path $Root 'build\app-125\locales\zh-CN.json'))
+$appExe = Join-Path $Root 'build\app-122\ScreenShare.exe'
+$appOk = (Test-Path $appExe) -and (Test-Path (Join-Path $Root 'build\app-122\wwwroot\index.html')) -and (Test-Path (Join-Path $Root 'build\app-122\locales\zh-CN.json'))
 Add-Result '辅助程序产物完整性' $appOk 'ScreenShare.exe + wwwroot + locales'
 
 # 6. 标准测试包文件检查（若已打包）
-$pkg = Join-Path $Root 'dist\v1.2.5\TS3-ScreenShare.ts3_plugin'
+$pkg = Join-Path $Root 'dist\v1.2.2\TS3-ScreenShare.ts3_plugin'
 if (Test-Path $pkg) { Add-Result '发布安装包存在' $true (Get-Item $pkg).FullName }
 
 # 7. 安装维护回归（对最终单文件 TS3-ScreenShare.exe 实测；测试 EXE 需 Medium 完整性）
-$mgr = Join-Path $Root 'dist\v1.2.5\TS3-ScreenShare.exe'
+$mgr = Join-Path $Root 'dist\v1.2.2\TS3-ScreenShare.exe'
 if (Test-Path $mgr) {
     $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $regExe = Join-Path $Root 'build\InstallerRegression.exe'
@@ -173,7 +173,7 @@ if (Test-Path $mgr) {
         Add-Result 'tests/InstallerRegression.cs' $false '编译失败'
     }
 } else {
-    Add-Result 'tests/InstallerRegression.cs' $false '缺少 dist\v1.2.5\TS3-ScreenShare.exe（请先打包）'
+    Add-Result 'tests/InstallerRegression.cs' $false '缺少 dist\v1.2.2\TS3-ScreenShare.exe（请先打包）'
 }
 
 $reportPath = Join-Path $Root 'build\test-results.txt'

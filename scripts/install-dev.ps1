@@ -6,9 +6,9 @@ param(
 . (Join-Path $PSScriptRoot 'common.ps1')
 $Root = Get-ProjectRoot
 $dll = Join-Path $Root 'build\plugin\bin\TS3ScreenShare_win64.dll'
-$appDir = Join-Path $Root 'build\app-125'
+$appDir = Join-Path $Root 'build\app-122'
 if (-not (Test-Path $dll)) { throw '缺少 build\plugin\bin\TS3ScreenShare_win64.dll，请先运行 build.ps1' }
-if (-not (Test-Path (Join-Path $appDir 'ScreenShare.exe'))) { throw '缺少 build\app-125\ScreenShare.exe，请先运行 build.ps1' }
+if (-not (Test-Path (Join-Path $appDir 'ScreenShare.exe'))) { throw '缺少 build\app-122\ScreenShare.exe，请先运行 build.ps1' }
 
 if (Get-Process ts3client_win64 -ErrorAction SilentlyContinue) {
     Write-Output 'WARN: TeamSpeak 3 正在运行，DLL 可能被占用；请退出 TS3 后再安装，或安装后重启 TS3。'

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Uninstall TS3 ScreenShare Plugin
+Name[zh_CN]=卸载 TS3 ScreenShare 插件
+Comment=Confirmation prompts before removing the TS3 ScreenShare plugin for the current user
+Comment[zh_CN]=确认后卸载当前用户的 TS3 ScreenShare 插件（保留配置、日志与备份）
+Exec=/usr/bin/ts3-screenshare-uninstall-plugin --gui
+Icon=/opt/TS3ScreenShare/screenshare.png
+Terminal=false
+Categories=Network;AudioVideo;

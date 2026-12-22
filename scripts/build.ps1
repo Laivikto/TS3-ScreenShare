@@ -41,10 +41,10 @@ Write-Output ("插件 DLL: " + $dll + " (" + (Get-Item $dll).Length + " 字节)"
 
 if (-not $SkipApp) {
     if (-not $dotnet) { throw '未找到 dotnet（请先运行 scripts\setup.ps1）' }
-    $outDir = Join-Path $Root 'build\app-125'
+    $outDir = Join-Path $Root 'build\app-122'
     if (Test-Path $outDir) {
         $running = Get-Process ScreenShare -ErrorAction SilentlyContinue
-        if ($running) { Write-Output 'WARN: 检测到 ScreenShare.exe 正在运行，可能锁定 build\app-125 中文件；建议先关闭。' }
+        if ($running) { Write-Output 'WARN: 检测到 ScreenShare.exe 正在运行，可能锁定 build\app-122 中文件；建议先关闭。' }
     }
     Write-Output '=== 发布辅助程序（自包含 .NET 8，win-x64）==='
     & $dotnet publish (Join-Path $Root 'app\ScreenShare.csproj') -c $Configuration -r win-x64 --self-contained true -o $outDir

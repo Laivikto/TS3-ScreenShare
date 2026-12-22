@@ -1,12 +1,12 @@
-﻿# 生成 V1.2.5 发布产物：单文件 TS3-ScreenShare.exe、官方 .ts3_plugin、发布 ZIP、源码 ZIP、中文文档与 SHA256
-# 全部先在 build\package-125\out 构建校验，再发布到 dist\v1.2.5；不会在构建失败时删除已有发布。
+﻿# 生成 V1.2.2 发布产物：单文件 TS3-ScreenShare.exe、官方 .ts3_plugin、发布 ZIP、源码 ZIP、中文文档与 SHA256
+# 全部先在 build\package-122\out 构建校验，再发布到 dist\v1.2.2；不会在构建失败时删除已有发布。
 . (Join-Path $PSScriptRoot 'common.ps1')
 $Root = Get-ProjectRoot
 Initialize-ProjectEnv -Root $Root
-$Version = '1.2.5'
+$Version = '1.2.2'
 $Dist = Join-Path $Root ('dist\v' + $Version)
 $Dll = Join-Path $Root 'build\plugin\bin\TS3ScreenShare_win64.dll'
-$AppDir = Join-Path $Root 'build\app-125'
+$AppDir = Join-Path $Root 'build\app-122'
 if (-not (Test-Path $Dll)) { throw '缺少插件 DLL，请先运行 scripts\build.ps1' }
 if (-not (Test-Path (Join-Path $AppDir 'ScreenShare.exe'))) { throw '缺少辅助程序产物，请先运行 scripts\build.ps1' }
 if (-not (Test-Path (Join-Path $AppDir 'wwwroot\net-core.js'))) { throw '辅助程序缺少 net-core.js，请先运行 scripts\build.ps1' }
@@ -52,7 +52,7 @@ function Publish-One([string]$Src, [string]$Dst, [bool]$Required = $true) {
     return $true
 }
 
-$Stage = Join-Path $Root 'build\package-125'
+$Stage = Join-Path $Root 'build\package-122'
 if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
 $Out = Join-Path $Stage 'out'
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -126,7 +126,7 @@ if ($missingReq.Count -gt 0) { throw ('安装包缺少必要文件: ' + ($missin
 $sensitive = @($names | Where-Object { $_ -match '(^|/)(\.env|config\.json|screenshots|[^/]+\.log|\.git|signaling|node_modules|tests)(/|$)' })
 if ($sensitive.Count -gt 0) { throw ('安装包疑似包含敏感/本地/废弃文件: ' + ($sensitive -join ', ')) }
 $ini = Get-Content (Join-Path $Ts3Stage 'package.ini') -Encoding UTF8 -Raw
-if ($ini -notmatch '(?m)^Version\s*=\s*1\.2\.5\s*$' -or $ini -notmatch '(?m)^Platforms\s*=\s*win64\s*$' -or $ini -notmatch '(?m)^Type\s*=\s*Plugin\s*$') { throw 'package.ini 字段不符合 V1.2.5 规范' }
+if ($ini -notmatch '(?m)^Version\s*=\s*1\.2\.2\s*$' -or $ini -notmatch '(?m)^Platforms\s*=\s*win64\s*$' -or $ini -notmatch '(?m)^Type\s*=\s*Plugin\s*$') { throw 'package.ini 字段不符合 V1.2.2 规范' }
 Write-Output ("官方 .ts3_plugin 校验通过：共 " + $names.Count + " 个文件条目，无目录条目")
 
 $SrcStage = Join-Path $Stage 'src\TS3-ScreenShare-source'

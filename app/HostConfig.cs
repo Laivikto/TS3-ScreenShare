@@ -11,7 +11,7 @@ namespace Ts3ScreenShare;
 /// V1.1.2：只允许 TS3 插件消息信令 + 免费公共 STUN 的纯 P2P；不再接受/保存 TURN、独立信令服务器等配置。</summary>
 internal sealed class HostConfig
 {
-    public const string Version = "1.2.5";
+    public const string Version = "1.2.2";
     public static readonly JsonSerializerOptions JsonOpts = new()
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,

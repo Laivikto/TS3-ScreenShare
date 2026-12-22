@@ -1,0 +1,96 @@
+#!/bin/sh
+# Remove the TS3 ScreenShare plugin from the current user's TS3 plugin directory.
+# Configuration, logs, caches and backups are intentionally preserved.
+set -eu
+
+GUI=0
+ASSUME_YES=0
+for arg in "$@"; do
+  case "$arg" in
+    --gui) GUI=1 ;;
+    --yes|-y) ASSUME_YES=1 ;;
+    --help|-h) printf '%s\n' '用法: ts3-screenshare-uninstall-plugin [--gui] [--yes]'; exit 0 ;;
+    *) printf '未知参数：%s\n' "$arg" >&2; exit 2 ;;
+  esac
+done
+
+say() {
+  if [ "$GUI" = 1 ] && command -v kdialog >/dev/null 2>&1; then
+    kdialog --title "TS3 ScreenShare" --msgbox "$(printf '%b' "$*")" 2>/dev/null || printf '%b\n' "$*"
+  elif [ "$GUI" = 1 ] && command -v zenity >/dev/null 2>&1; then
+    zenity --info --title="TS3 ScreenShare" --text="$(printf '%b' "$*")" 2>/dev/null || printf '%b\n' "$*"
+  else
+    printf '%b\n' "$*"
+  fi
+}
+fail() {
+  if [ "$GUI" = 1 ] && command -v kdialog >/dev/null 2>&1; then
+    kdialog --title "TS3 ScreenShare" --error "$(printf '%b' "$*")" 2>/dev/null || printf '错误：%s\n' "$*" >&2
+  elif [ "$GUI" = 1 ] && command -v zenity >/dev/null 2>&1; then
+    zenity --error --title="TS3 ScreenShare" --text="$(printf '%b' "$*")" 2>/dev/null || printf '错误：%s\n' "$*" >&2
+  else
+    printf '错误：%s\n' "$*" >&2
+  fi
+  exit 1
+}
+
+if [ "$(id -u)" -eq 0 ]; then
+  fail "请不要使用 root 或 sudo 运行本脚本。插件位于运行 TeamSpeak 3 的普通用户主目录中。"
+fi
+
+DEST_DIR="${TS3_PLUGINS_DIR:-$HOME/.ts3client/plugins}"
+DEST="$DEST_DIR/libTS3ScreenShare_linux64.so"
+ICON_DEST="$DEST_DIR/TS3ScreenShare_linux64"
+
+# 只按进程名识别当前用户的 TS3，避免把包含本脚本命令行的 grep/awk 当成 TS3。
+if ps -u "$(id -u)" -o pid=,comm= 2>/dev/null | awk '{ if ($2 ~ /^ts3client/) found=1 } END { exit !found }'; then
+  fail "检测到当前用户正在运行 TeamSpeak 3 客户端。请先完全退出 TeamSpeak 3 后再运行本工具。\n\n提示：请通过 TeamSpeak 3 的 Connections → Quit 完全退出（不是仅关闭窗口），然后重新运行。"
+fi
+
+QUESTION="确认从当前用户目录移除 TS3 ScreenShare 插件？\n\n将移除：$DEST\n以及本插件图标 $ICON_DEST/cast.png、live.png。\n\n会保留：配置、日志、缓存和已有备份；其他 TS3 插件不会受影响。"
+if [ "$ASSUME_YES" != 1 ]; then
+  if [ "$GUI" = 1 ] && command -v kdialog >/dev/null 2>&1; then
+    QDISPLAY="$(printf '%b' "$QUESTION")"
+    if ! kdialog --title "TS3 ScreenShare" --yesno "$QDISPLAY" 2>/dev/null; then
+      say "已取消卸载插件，未修改任何文件。"
+      exit 3
+    fi
+  elif [ "$GUI" = 1 ] && command -v zenity >/dev/null 2>&1; then
+    if ! zenity --question --title="TS3 ScreenShare" --no-wrap --text="$QDISPLAY" 2>/dev/null; then
+      say "已取消卸载插件，未修改任何文件。"
+      exit 3
+    fi
+  elif [ "$GUI" = 1 ]; then
+    fail "未找到图形确认对话框（kdialog 或 zenity）。请在终端运行 ts3-screenshare-uninstall-plugin。"
+  elif [ -t 0 ]; then
+    QDISPLAY="$(printf '%b' "$QUESTION")"
+    printf '%s\n' "$QDISPLAY"
+    printf '输入 y 确认卸载，其他任意输入取消：'
+    ANSWER=""
+    read -r ANSWER || ANSWER=""
+    case "$ANSWER" in
+      y|Y|yes|YES) ;;
+      *) printf '%s\n' '已取消卸载插件，未修改任何文件。'; exit 3 ;;
+    esac
+  else
+    fail "需要交互确认。请在终端中运行本脚本，或添加 --yes 用于已确认的自动化卸载。"
+  fi
+fi
+
+REMOVED=0
+if [ -f "$DEST" ]; then
+  rm -f -- "$DEST" || fail "无法删除 $DEST"
+  REMOVED=1
+fi
+if [ -f "$ICON_DEST/cast.png" ]; then rm -f -- "$ICON_DEST/cast.png" || fail "无法删除 cast.png"; REMOVED=1; fi
+if [ -f "$ICON_DEST/live.png" ]; then rm -f -- "$ICON_DEST/live.png" || fail "无法删除 live.png"; REMOVED=1; fi
+# 仅当图标目录已空时才移除它，绝不递归删除目录。
+rmdir "$ICON_DEST" 2>/dev/null || true
+
+if [ "$REMOVED" = 1 ]; then
+  MSG="已从当前用户目录移除 TS3 ScreenShare 插件与图标。\n已保留你的配置（~/.config/TS3ScreenShare）、日志、缓存和旧版本备份（~/.ts3client/TS3ScreenShare-backups）。\n其他 TS3 插件未受影响。"
+else
+  MSG="当前用户目录中未找到 TS3 ScreenShare 插件（可能已卸载）。\n配置、日志、缓存和备份未改动。"
+fi
+MSG="$MSG\n\n下一步（可选）：卸载辅助程序和系统文件，在终端运行：\nsudo apt remove ts3-screenshare\n\n仅移除插件并保留个人数据即可重新安装：\nsudo apt install --reinstall ./ts3-screenshare_1.2.4-1_amd64.deb\n然后运行 ts3-screenshare-install-plugin 重新安装插件。\n\n如需彻底清除个人数据，可在确认后手动删除：\n~/.config/TS3ScreenShare\n~/.cache/TS3ScreenShare\n~/.config/ts3-screenshare\n~/.ts3client/TS3ScreenShare-backups"
+say "$MSG"

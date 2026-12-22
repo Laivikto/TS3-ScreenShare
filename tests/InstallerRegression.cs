@@ -177,7 +177,7 @@ class InstallerRegression
         form = asm.GetType("Ts3ScreenShareInstaller.InstallerForm");
         journalType = asm.GetType("Ts3ScreenShareInstaller.TransactionJournal");
         Console.WriteLine("manager=" + managerExe + " assembly=" + asm.GetName().Version);
-        Check(asm.GetName().Version.ToString() == "1.2.5.0", "assembly version 1.2.5.0");
+        Check(asm.GetName().Version.ToString() == "1.2.2.0", "assembly version 1.2.2.0");
         Check(asm.GetManifestResourceInfo("TS3SS.payload.ts3_plugin") != null && asm.GetManifestResourceInfo("TS3SS.payload.sha256") != null, "embedded payload and sha256 manifest");
         byte[] payload = ResourceBytes("TS3SS.payload.ts3_plugin");
         Check(payload != null && payload.Length > 1000000, "embedded payload non-trivial");
@@ -270,14 +270,14 @@ class InstallerRegression
             File.WriteAllText(Path.Combine(personal, "logs", "old.log"), "old log");
             File.WriteAllText(Path.Combine(personal, "backups", "keep-old", "keep.txt"), "keep");
             string summary = Install(root, localData, appData);
-            Check(summary.Contains("安装/更新成功") && summary.Contains("V1.2.5"), "install reports success V1.2.5");
+            Check(summary.Contains("安装/更新成功") && summary.Contains("V1.2.2"), "install reports success V1.2.2");
             string dllPath = Path.Combine(root, Dll);
             string helperDir = Path.Combine(root, App);
             Check(File.Exists(dllPath) && File.Exists(Path.Combine(helperDir, "ScreenShare.exe")) && File.Exists(Path.Combine(helperDir, "version.txt")), "install deployed DLL and helper");
-            Check(File.ReadAllText(Path.Combine(helperDir, "version.txt")).Trim() == "1.2.5", "installed version.txt=1.2.5");
+            Check(File.ReadAllText(Path.Combine(helperDir, "version.txt")).Trim() == "1.2.2", "installed version.txt=1.2.2");
             Check(File.Exists(Path.Combine(helperDir, "default-config.json")), "installed default-config.json template");
             FileVersionInfo dvi = FileVersionInfo.GetVersionInfo(dllPath);
-            Check(dvi.FileVersion == "1.2.5.0" && dvi.ProductVersion.StartsWith("1.2.5"), "plugin DLL version resource 1.2.5");
+            Check(dvi.FileVersion == "1.2.2.0" && dvi.ProductVersion.StartsWith("1.2.2"), "plugin DLL version resource 1.2.2");
             Check(File.Exists(Path.Combine(root, "other_plugin_win64.dll")) && File.Exists(Path.Combine(root, "other_plugin", "data.txt")), "other plugin untouched by install");
             Check(File.ReadAllText(Path.Combine(personal, "config.json")).Contains("1600"), "personal config preserved by install");
             string maintDir = Path.Combine(localData, "Maintenance");
@@ -297,7 +297,7 @@ class InstallerRegression
                 string pub = Convert.ToString(k.GetValue("Publisher"));
                 object es = k.GetValue("EstimatedSize");
                 string idate = Convert.ToString(k.GetValue("InstallDate"));
-                Check(dn == "TS3 ScreenShare" && dv == "1.2.5" && pub == "TS3-ScreenShare Project", "uninstall entry DisplayName/Version/Publisher");
+                Check(dn == "TS3 ScreenShare" && dv == "1.2.2" && pub == "TS3-ScreenShare Project", "uninstall entry DisplayName/Version/Publisher");
                 Check(us == "\"" + maintExe + "\" --action uninstall", "UninstallString quoted and points to maintenance exe");
                 Check(mp == "\"" + maintExe + "\" --modify", "ModifyPath quoted and points to maintenance exe");
                 Check(di.StartsWith("\"" + maintExe + "\","), "DisplayIcon points to maintenance exe");
@@ -307,8 +307,8 @@ class InstallerRegression
             }
             PluginInspectMarker ins = Inspect(root, localData, appData);
             Check(ins.Installed && ins.State == "Current" && ins.IntegrityOk, "InspectPlugin reports Current and integrity OK");
-            Check(ins.InstalledVersion == "1.2.5" && ins.PluginDllVersion == "1.2.5" && ins.HelperVersion == "1.2.5", "InspectPlugin reads DLL/helper versions 1.2.5");
-            Check(ins.MaintenanceExists && ins.MaintenanceVersion == "1.2.5", "InspectPlugin detects maintenance 1.2.5");
+            Check(ins.InstalledVersion == "1.2.2" && ins.PluginDllVersion == "1.2.2" && ins.HelperVersion == "1.2.2", "InspectPlugin reads DLL/helper versions 1.2.2");
+            Check(ins.MaintenanceExists && ins.MaintenanceVersion == "1.2.2", "InspectPlugin detects maintenance 1.2.2");
             Check(ins.ManifestExists && ins.ManifestRootMatches && ins.RegistryEntryExists && ins.RegistryRootMatches, "InspectPlugin detects manifest/registry for target");
             Check(ins.CapabilitiesRequiredOk && ins.Writable, "InspectPlugin capability report passes");
             string[] logFiles = Directory.Exists(Path.Combine(localData, "Logs")) ? Directory.GetFiles(Path.Combine(localData, "Logs"), "install-*.log") : new string[0];
@@ -322,7 +322,7 @@ class InstallerRegression
             File.SetAttributes(Path.Combine(helperDir, "wwwroot", "app.js"), FileAttributes.ReadOnly);
             Install(root, localData, appData);
             Check((File.GetAttributes(dllPath) & FileAttributes.ReadOnly) == 0 && File.Exists(Path.Combine(helperDir, "wwwroot", "app.js")), "repair handles readonly old files");
-            Check(Directory.GetDirectories(Path.Combine(localData, "Backups"), "pre-1.2.5-*").Length >= 1, "repair creates pre-1.2.5 backup");
+            Check(Directory.GetDirectories(Path.Combine(localData, "Backups"), "pre-1.2.2-*").Length >= 1, "repair creates pre-1.2.2 backup");
             File.Delete(Path.Combine(helperDir, "wwwroot", "app.js"));
             PluginInspectMarker damaged = Inspect(root, localData, appData);
             Check(damaged.State == "Damaged" && !damaged.IntegrityOk, "missing helper file detected as Damaged");
@@ -338,7 +338,7 @@ class InstallerRegression
             try { Install(root, localData, appData); }
             catch (Exception ex) { blocked = ex.GetType().Name == "PluginInUseException" && (PluginOpsCode(ex) == 32 || PluginOpsCode(ex) == 0); }
             Check(blocked, "install refuses while plugin DLL loaded");
-            Check(File.Exists(dllPath) && File.ReadAllText(Path.Combine(helperDir, "version.txt")).Trim() == "1.2.5", "files intact after blocked install");
+            Check(File.Exists(dllPath) && File.ReadAllText(Path.Combine(helperDir, "version.txt")).Trim() == "1.2.2", "files intact after blocked install");
             FreeLibrary(hDll);
             Thread.Sleep(250);
             Check(!(bool)Invoke(M(ops, "FileInUse", typeof(string)), dllPath), "DLL lock released after FreeLibrary");
@@ -359,7 +359,7 @@ class InstallerRegression
             try { Install(root, localData, appData); } catch (Exception) { failed = true; }
             SetStatic("TestFailStep", null);
             Check(failed, "injected after-swap failure throws");
-            Check(File.Exists(Path.Combine(helperDir, "old-marker.txt")) && File.Exists(dllPath) && File.ReadAllText(Path.Combine(helperDir, "version.txt")).Trim() == "1.2.5", "after-swap rollback restores original files");
+            Check(File.Exists(Path.Combine(helperDir, "old-marker.txt")) && File.Exists(dllPath) && File.ReadAllText(Path.Combine(helperDir, "version.txt")).Trim() == "1.2.2", "after-swap rollback restores original files");
             Check(Invoke(M(ops, "ReadJournal", typeof(string)), localData) == null, "journal cleared after rollback");
             Check(File.Exists(Path.Combine(localData, "installed.json")) && Registry.CurrentUser.OpenSubKey(regOverride) != null, "manifest and uninstall entry remain after rollback");
             SetStatic("TestFailStep", "after-register");
@@ -385,7 +385,7 @@ class InstallerRegression
                 SetField(j, "OldDir", oldDir);
                 SetField(j, "NewDir", Path.Combine(root, ".ts3ss-n-01234567"));
                 SetField(j, "Phase", "swapping");
-                SetField(j, "PreviousVersion", "1.2.5");
+                SetField(j, "PreviousVersion", "1.2.2");
                 SetField(j, "HadOldInstall", true);
                 Invoke(M(ops, "SaveJournal", typeof(string), journalType), localData, j);
                 string rec = (string)Invoke(M(ops, "RecoverPendingTransaction", typeof(string)), localData);
@@ -547,7 +547,7 @@ class InstallerRegression
                     PluginInspectMarker oldIns = Inspect(root2, local2, app2);
                     Check(oldIns.Installed && oldIns.State == "UpdateAvailable" && oldIns.InstalledVersion == "1.1.5", "installed V1.1.5 detected as UpdateAvailable");
                     Install(root2, local2, app2);
-                    Check(File.ReadAllText(Path.Combine(root2, App, "version.txt")).Trim() == "1.2.5", "V1.1.5 updated to V1.2.5");
+                    Check(File.ReadAllText(Path.Combine(root2, App, "version.txt")).Trim() == "1.2.2", "V1.1.5 updated to V1.2.2");
                     Check(File.ReadAllText(Path.Combine(personal2, "config.json")).Contains("1920") && File.ReadAllText(Path.Combine(personal2, "config.json")).Contains("6000"), "update preserves custom resolution/fps/bitrate settings");
                     Check(Directory.GetDirectories(Path.Combine(local2, "Backups"), "pre-1.1.5-*").Length >= 1, "update creates pre-1.1.5 backup");
                     Check(Inspect(root2, local2, app2).State == "Current", "updated state Current");

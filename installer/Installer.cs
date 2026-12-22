@@ -1,4 +1,4 @@
-// TS3-ScreenShare V1.2.5 安装维护核心（单文件 .NET Framework 4，asInvoker，不请求管理员权限/UAC）
+// TS3-ScreenShare V1.2.2 安装维护核心（单文件 .NET Framework 4，asInvoker，不请求管理员权限/UAC）
 // 设计：真实文件操作能力检测；只写当前用户目录；临时/缓存/日志/备份/维护程序位于 %LOCALAPPDATA%\TS3ScreenShare；
 // 事务式安装/更新/修复/卸载（校验、备份、目标卷暂存、回滚、中断恢复日志）；当前用户 HKCU 卸载入口。
 using System;
@@ -21,8 +21,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("TS3 ScreenShare 安装/维护程序（普通用户权限）")]
 [assembly: AssemblyCompany("TS3-ScreenShare Project")]
 [assembly: AssemblyProduct("TS3 ScreenShare")]
-[assembly: AssemblyVersion("1.2.5.0")]
-[assembly: AssemblyFileVersion("1.2.5.0")]
+[assembly: AssemblyVersion("1.2.2.0")]
+[assembly: AssemblyFileVersion("1.2.2.0")]
 
 namespace Ts3ScreenShareInstaller
 {
@@ -286,7 +286,7 @@ namespace Ts3ScreenShareInstaller
     {
         internal const string PluginDll = "TS3ScreenShare_win64.dll";
         internal const string HelperFolder = "TS3ScreenShare";
-        internal const string PackageVersion = "1.2.5";
+        internal const string PackageVersion = "1.2.2";
         internal const string PayloadResource = "TS3SS.payload.ts3_plugin";
         internal const string ManifestResource = "TS3SS.payload.sha256";
         internal const string ProgramFileName = "TS3-ScreenShare.exe";

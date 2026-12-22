@@ -1,4 +1,4 @@
-// TS3-ScreenShare V1.2.5 安装维护界面（WinForms .NET Framework 4，简洁深色，100%~200% DPI 手动缩放布局，不使用 WebView2）
+// TS3-ScreenShare V1.2.2 安装维护界面（WinForms .NET Framework 4，简洁深色，100%~200% DPI 手动缩放布局，不使用 WebView2）
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
