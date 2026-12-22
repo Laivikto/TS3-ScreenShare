@@ -1,0 +1,48 @@
+# 构建与工具缓存
+.tools/
+.testdata/
+build/
+app/bin/
+app/obj/
+plugin/build/
+*.obj
+*.o
+*.pdb
+*.user
+
+# 本地配置与机密（禁止提交）
+config.json
+.env
+*.ts3_plugin.tmp
+signaling/node_modules/
+*.log
+
+# IDE / 系统
+.vs/
+.vscode/
+Thumbs.db
+
+# Local packages, SDK checkout, screenshots and private records
+/dist/
+/third_party/ts3sdk/
+/screenshots/
+/PROGRESS.md
+/signaling/TEST_OUTPUT.md
+.env.*
+!.env.example
+*.bak
+*.dmp
+*.key
+*.pfx
+*.pem
+*.ts3_plugin
+*.zip
+node_modules/
+
+**/bin/
+**/obj/
+node_modules/
+*.exe
+*.dll
+*.crt
+*.p12

@@ -1,0 +1,16 @@
+{
+  "quality": "standard",
+  "custom": {
+    "width": 1280,
+    "height": 720,
+    "fps": 30,
+    "maxKbps": 2500
+  },
+  "shareAudio": false,
+  "stunServers": [],
+  "connectTimeoutSec": 12,
+  "maxViewers": 3,
+  "autoAccept": false,
+  "locale": "zh-CN",
+  "theme": "dark"
+}
