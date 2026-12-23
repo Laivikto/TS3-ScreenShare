@@ -1,5 +1,7 @@
 # TS3 ScreenShare
 
+[Linux 候选版安装与配置](app-linux/README.linux.zh.md)
+
 [English](README.md) · 简体中文 · [下载 Windows 安装包](../../releases/latest)
 
 **在 TeamSpeak 3 频道里共享桌面或应用窗口。** Windows x64 · TS3 插件 API 26 · V1.2.5

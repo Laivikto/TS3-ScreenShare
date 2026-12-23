@@ -1,6 +1,6 @@
 /* TS3 ScreenShare V1.2.5 本地界面逻辑（WebView2 内运行）
- * 唯一信令方式：TS3 插件消息（定向分片传输，防呆身份校验，不访问任何独立信令服务器）
- * 媒体：WebRTC 纯 P2P（仅免费公共 STUN，不使用 TURN / 中继）
+ * 信令方式：TS3 插件消息（定向分片传输、同频道授权；不访问自建信令服务）
+ * 媒体：直连 P2P（公共 STUN，无 TURN）或仅在用户显式配置可信站点后，经该站点 LiveKit SFU 转发（默认关闭）
  * 新协议（双方 proto>=3）：Trickle ICE，SDP 立即交换，候选批量增量发送；
  * 旧对方（proto=2）：自动退回“收集完成后发送完整 SDP”的兼容模式。
  */
@@ -14,8 +14,10 @@
   // ============================================================
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  // 宿主桥接：Windows WebView2 提供 window.chrome.webview；Linux Electron 版由 preload 注入 window.ts3ssHost
+  const hostWebview = (window.chrome && window.chrome.webview) || window.ts3ssHost || { postMessage() {}, addEventListener() {} };
   const post = (msg) => {
-    try { window.chrome.webview.postMessage(JSON.stringify(msg)); } catch (e) { /* ignore */ }
+    try { hostWebview.postMessage(JSON.stringify(msg)); } catch (e) { /* ignore */ }
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const randomHex = (bytes = 16) => {
@@ -123,7 +125,7 @@
 
   const state = {
     config: JSON.parse(JSON.stringify(DEFAULT_CONFIG)),
-    appInfo: { version: '1.2.5', pipeConnected: false, ts3Pid: 0, logDir: '', appDataDir: '', webView2Version: '', dotnetVersion: '', topMost: false },
+    appInfo: { version: '1.2.5', pipeConnected: false, ts3Pid: 0, logDir: '', appDataDir: '', webView2Version: '', dotnetVersion: '', topMost: false, platform: '', runtimeName: '', runtimeVersion: '', audioSupported: true },
     pipeConnected: false,
     ts3: { connections: [], shares: [], own: { active: false, paused: false, sch: 0, sid: '', title: '', viewers: 0 } },
     activeSch: null,
@@ -151,8 +153,8 @@
   // ============================================================
   // 配置与连接状态
   // ============================================================
-  /* V1.2.5 强约束：唯一信令方式为 TS3 插件消息；不使用 TURN、不使用独立信令服务器。
-   * 旧配置/旧对端字段即使残余也不会启用任何 ws/auto/TURN 路径。 */
+  /* V1.2.5：信令仅走 TS3 插件消息，不使用 TURN 或自建信令地址。
+   * 旧 TURN/WS 字段即使残余也不会启用；系统转发的可选地址单独保存到 relayUrl，默认为空。 */
   function normalizeSignalMode() { return 'ts3'; }
   function effectiveSignalMode() { return 'ts3'; }
   function isLoopbackSignalUrl() { return true; }
@@ -174,7 +176,7 @@
     migrateSignalConfig(merged);
     if (!merged.custom || typeof merged.custom !== 'object') merged.custom = { width: 1280, height: 720, fps: 30, maxKbps: 2500 };
     merged.stunServers = NC.normalizeCustomStun(merged.stunServers);
-    merged.maxViewers = clampNum(merged.maxViewers, 3, 1, 16);
+    merged.maxViewers = clampNum(merged.maxViewers, 3, 1, 4);
     merged.connectTimeoutSec = clampNum(merged.connectTimeoutSec, 12, 5, 60);
     merged.autoAccept = false;
     merged.shareAudio = !!merged.shareAudio;
@@ -208,7 +210,7 @@
       || null;
   }
 
-  function maxViewers() { return clampNum(state.config.maxViewers, 3, 1, 16); }
+  function maxViewers() { return clampNum(state.config.maxViewers, 3, 1, 4); }
 
   function getPreset(id) {
     const key = id || state.config.quality || 'standard';
@@ -326,7 +328,7 @@
     return NC.iceServersFromUrls(selectStunUrls(profile || 'primary', opts));
   }
   function makePcConfig(profile, opts = {}) {
-    // 仅公共 STUN；无 TURN、无 relay 策略、不限制接口；保持 WebRTC 默认 ICE/IP 处理与 mDNS 隐私机制
+    // 仅公共 STUN；无 TURN 或 ICE 服务器端转发策略；不限制网络接口；此配置只用于直连 P2P
     return { iceServers: makeIceServers(profile || 'primary', opts) };
   }
   function makePcConfigForUrls(urls) {
@@ -334,7 +336,7 @@
   }
   function precheckNetwork() {
     ensureStunPool();
-    if (typeof RTCPeerConnection === 'undefined') return t('当前 WebView2 环境不支持 WebRTC');
+    if (typeof RTCPeerConnection === 'undefined') return t('当前运行环境不支持 WebRTC');
     return '';
   }
 
@@ -395,6 +397,8 @@
   // Channel announcements carry a random session id. Only the approved client receives the invite.
   let hosting = null, viewing = null, pendingCast = null, hostChannel = null;
   let castQueue = [];
+  let relayUrl = '', relayUiError = '', relayActivitySent = null;
+  let pendingP2PWatch = null;
   const castSeen = new Set();
   const castMember = (origin) => state.ts3.connections.find(c => c.status === 'connected' &&
     c.sch === origin.sch && c.channelId === origin.channelId)?.members?.find(m => m.id === origin.id && m.uid === origin.uid);
@@ -403,10 +407,33 @@
     (m.plugin ? '<img class="cast-icon" src="cast.png" alt="投屏插件" title="已启用 TS3 ScreenShare">' : '') +
     (live ? '<span class="cast-live" title="正在投屏" aria-label="正在投屏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4M7 21h10"/><path fill="currentColor" stroke="none" d="M10 6v8l6-4z"/></svg></span>' : '');
 
+  function relayBusy() {
+    return state.share.phase !== 'idle' || !!state.source || !!state.watch.target || state.incoming.length > 0 ||
+      !!(hosting || viewing || pendingCast || hostChannel) || castQueue.length > 0 ||
+      !$('#modal-share').classList.contains('hidden') || !$('#modal-p2p').classList.contains('hidden');
+  }
+  // The host owns the authoritative lock too; this mirror explains the block and updates on state changes only.
+  function syncRelayActivity() {
+    const active = relayBusy();
+    if (active === relayActivitySent) return;
+    relayActivitySent = active;
+    post({ type: 'relay_activity', active });
+  }
+  function renderRelayStatus() {
+    const el = $('#relay-status');
+    if (el) el.textContent = relayUiError || (relayUrl ? '已配置 · ' + relayUrl : '未配置，服务器转发已关闭');
+    const input = $('#relay-url');
+    if (input && document.activeElement !== input && relayUrl && input.value !== relayUrl && !relayUiError) input.value = relayUrl;
+  }
   function updateCastPrompt() {
     castQueue = castQueue.filter(r => hosting && r.sid === hosting.sid && castMember(r) && r.until > Date.now());
     $('#cast-prompt').classList.toggle('hidden', !castQueue.length);
     if (castQueue.length) $('#cast-request').textContent = castMember(castQueue[0]).name + ' 申请观看你的服务器投屏。';
+    syncRelayActivity();
+  }
+  function revokeCastAnnouncement() {
+    if (hosting) toPlugin({...channelOf(hosting),type:'cast_send',action:'CAST_STATUS',sid:''});
+    hosting = null; castQueue = [];
   }
   function decideCast(allow) {
     const req = castQueue.shift();
@@ -415,12 +442,11 @@
     }
     updateCastPrompt();
   }
-  let relayUrl = '';
   function requireRelay() {
-    if (relayUrl) return true;
+    if (relayUrl && !relayUiError) return true;
     showView('network');
-    $('#relay-url').focus();
-    toast('请先填写频道管理员提供的转发页面地址。','info');
+    const input = $('#relay-url'); if (input) input.focus();
+    toast(relayUiError || '请先填写频道管理员提供的转发页面地址。','info');
     return false;
   }
   function requestCast(c,m) {
@@ -429,29 +455,32 @@
     pendingCast = {...channelOf(c),id:m.id,uid:m.uid,sid:m.cast,until:Date.now()+60000};
     castSeen.add(m.cast);
     toPlugin({...pendingCast,type:'cast_send',action:'CAST_ASK'});
-    renderAll();
+    renderAll(); syncRelayActivity();
   }
   function syncCast() {
     const valid = r => castMember(r)?.cast === r.sid;
     if (hostChannel && !state.ts3.connections.some(c => c.status==='connected' &&
         c.sch===hostChannel.sch && c.channelId===hostChannel.channelId)) {
-      hostChannel=null; hosting=null;
+      hostChannel=null; hosting=null; castQueue=[];
       post({type:'close_relay'});
     }
     if (viewing && !valid(viewing)) { viewing=null; post({type:'close_relay'}); }
     if (pendingCast && (!valid(pendingCast) || pendingCast.until<Date.now())) pendingCast=null;
+    if (!relayUrl && (pendingCast || viewing || hostChannel)) {
+      revokeCastAnnouncement(); viewing=null; pendingCast=null; hostChannel=null; post({type:'close_relay'});
+    }
     updateCastPrompt();
     const c=activeConn();
     const live=c?.members?.filter(m => m.cast && m.id !== c.selfId) || [];
     for (const sid of castSeen) if (!live.some(m=>m.cast===sid)) castSeen.delete(sid);
-    if (relayUrl && live.length===1 && !castSeen.has(live[0].cast) && $('#cast-auto').checked &&
+    if (relayUrl && !relayUiError && live.length===1 && !castSeen.has(live[0].cast) && $('#cast-auto').checked &&
         !state.watch.target && state.share.phase==='idle') requestCast(c,live[0]);
   }
   function castMessage(msg) {
     if (!castMember(msg)) return;
     const {sch,channelId,id,uid,sid}=msg;
     if (msg.action==='CAST_ASK') {
-      if (!hosting || hosting.sid!==sid || hosting.sch!==sch || hosting.channelId!==channelId ||
+      if (!relayUrl || relayUiError || !hosting || hosting.sid!==sid || hosting.sch!==sch || hosting.channelId!==channelId ||
           castQueue.some(r=>r.uid===uid) || castQueue.length>=16) return;
       castQueue.push({sch,channelId,id,uid,sid,until:Date.now()+60000});
       updateCastPrompt();
@@ -461,20 +490,23 @@
     if (!pendingCast || ['sch','channelId','id','uid','sid'].some(k=>pendingCast[k]!==msg[k]) ||
         pendingCast.until<Date.now() || castMember(msg).cast!==sid) return;
     if (msg.action==='CAST_GRANT' && /^[a-zA-Z0-9_-]{32}$/.test(msg.key)) {
-      viewing=pendingCast;
-      post({type:'open_relay',key:msg.key});
+      if (relayUrl && !relayUiError) {
+        viewing=pendingCast;
+        post({type:'open_relay',key:msg.key});
+      } else {
+        toast('转发页面地址尚未配置或未保存成功。请先到网络设置填写可信的 HTTPS 地址；不会自动改用直连。','warn',6500);
+      }
     } else toast('共享者拒绝了观看请求','warn');
     pendingCast=null;
-    renderAll();
+    renderAll(); syncRelayActivity();
   }
   function castAddress(key) {
-    if (hosting) toPlugin({...channelOf(hosting),type:'cast_send',action:'CAST_STATUS',sid:''});
-    hosting=null; castQueue=[]; updateCastPrompt();
-    if (hostChannel && /^[a-zA-Z0-9_-]{32}$/.test(key)) {
+    revokeCastAnnouncement(); updateCastPrompt();
+    if (relayUrl && !relayUiError && hostChannel && /^[a-zA-Z0-9_-]{32}$/.test(key)) {
       hosting={...hostChannel,sid:randomHex(16),key};
       toPlugin({...hostChannel,type:'cast_send',action:'CAST_STATUS',sid:hosting.sid});
     }
-    renderAll();
+    renderAll(); syncRelayActivity();
   }
   function castAction(c,m) {
     if (m.id===c.selfId) return '<button class="btn btn-ghost btn-sm" data-action="cast-open">投屏窗口</button>';
@@ -489,24 +521,33 @@
     switch (m.type) {
       case 'plugin': handlePluginMessage(m.message); break;
       case 'cast_address': castAddress(m.key); break;
-      case 'relay_config':
-        if (!m.error) {
-          if (relayUrl !== m.url) { pendingCast=null; castSeen.clear(); }
-          relayUrl=m.url || '';
-          $('#relay-url').value=relayUrl;
+      case 'relay_config': {
+        if (m.error) {
+          relayUiError = String(m.error);
+          $('#relay-url').value = relayUrl;
+          toast(relayUiError, 'error', 6500);
+        } else {
+          const next = typeof m.url === 'string' ? m.url : '';
+          if (next !== relayUrl) {
+            // Settings are changed only while idle. Revoke the old announcement and close old sessions.
+            revokeCastAnnouncement(); hosting=null; viewing=null; hostChannel=null; pendingCast=null;
+            castQueue=[]; castSeen.clear(); post({type:'close_relay'});
+          }
+          relayUrl = next; relayUiError = '';
+          $('#relay-url').value = relayUrl;
+          if (m.saved) toast(relayUrl ? '已保存转发地址' : '已清除转发地址，服务器转发已关闭', 'info');
         }
-        $('#relay-status').textContent=m.error || (relayUrl ? '已配置 · '+relayUrl : '未配置，服务器转发已关闭');
-        if (m.error || m.saved) toast(m.error || (relayUrl?'已保存转发地址':'已清除转发地址'),m.error?'error':'info');
-        renderAll();
+        renderAll(); syncRelayActivity();
         break;
-      case 'cast_closed': hostChannel=null; viewing=null; castAddress(''); break;
+      }
+      case 'cast_closed': hostChannel=null; viewing=null; pendingCast=null; castAddress(''); break;
       case 'config': applyConfig(m.config); break;
       case 'notice':
         /* 来自宿主的迁移/首次运行提示（只提示一次，不阻塞使用） */
         if (m.code === 'first_run_ts3' || m.code === 'migrated_ts3') {
-          toast(t('当前为 TS3 插件消息信令模式（免独立信令服务器，仅 P2P + 免费公共 STUN）'), 'info', 6500);
+          toast(t('当前为 TS3 插件消息信令模式；默认仅直连 P2P + 免费公共 STUN。自建服务器转发须另行保存可信 HTTPS 地址。'), 'info', 8000);
         } else if (m.code === 'migrated_v112') {
-          toast(t('已升级到 V1.2.5：网络设置仅保留 TS3 插件信令 + 自动 STUN；旧 TURN/独立信令配置已移除，个人画质/观看/自定义 STUN 设置已保留'), 'info', 8000);
+          toast(t('已升级到 V1.2.5：旧 TURN/自建信令配置已移除，个人画质/观看/自定义 STUN 已保留。自建服务器转发默认关闭，不会继承旧地址，请按需填写可信 HTTPS 地址。'), 'info', 9000);
         }
         break;
       case 'app_info':
@@ -534,7 +575,6 @@
         break;
     }
   }
-
   function handlePluginMessage(msg) {
     if (!msg || typeof msg !== 'object') return;
     switch (msg.type) {
@@ -845,7 +885,7 @@
           clientId: msg.clientId || 0, channelId: msg.channelId || (conn ? conn.channelId : 0)
         };
         if (!target.sid) { toast('该成员当前没有共享屏幕', 'warn'); break; }
-        startWatch(target);
+        askP2PWatch(target);
         break;
       }
       case 'stop_watch':
@@ -911,7 +951,7 @@
       const netErr = precheckNetwork();
       if (netErr) { toast(netErr, 'warn'); return; }
       if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
-        toast('当前环境不支持屏幕采集（getDisplayMedia 不可用），请确认 WebView2 Runtime 版本', 'error');
+        toast('当前环境不支持屏幕采集（getDisplayMedia 不可用），请确认运行环境支持屏幕采集', 'error');
         return;
       }
     } else if (state.share.phase === 'idle') {
@@ -935,6 +975,7 @@
     setSessionPreset(isSwitch && state.share.preset || getPreset());
     $('#modal-share').classList.remove('hidden');
     syncMonitor();
+    syncRelayActivity();
   }
   function closeShareModal() {
     ++picking;
@@ -943,6 +984,7 @@
     state.source = null;
     previewVideo().srcObject = null;
     syncMonitor();
+    syncRelayActivity();
   }
   function previewVideo() { return $('#preview-video'); }
   function stopPendingSource() {
@@ -961,7 +1003,7 @@
     if (!src) return;
     $('#preview-source-label').textContent = src.label || '屏幕/窗口';
     $('#preview-channel').textContent = conn ? `${conn.serverName || ''} / ${conn.channelName || ''}`.trim() : '—';
-    $('#preview-audio').textContent = src.audioTrack ? t('已采集到系统/窗口声音') : (state.config.shareAudio ? t('未采集到声音（系统或浏览器不支持）') : t('未开启（默认关闭）'));
+    $('#preview-audio').textContent = src.audioTrack ? t('已采集到系统/窗口声音') : (state.appInfo.audioSupported === false ? t('未开启（Linux 版暂不支持共享系统声音）') : (state.config.shareAudio ? t('未采集到声音（系统或浏览器不支持）') : t('未开启（默认关闭）')));
   }
   function captureLabel(track) {
     const label = track.label || '';
@@ -984,7 +1026,7 @@
     stopPendingSource();
     state.source = null;
     try {
-      const wantAudio = !!state.config.shareAudio;
+      const wantAudio = state.appInfo.audioSupported !== false && !!state.config.shareAudio;
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: { width: {ideal: 960, max: 960}, height: {ideal: 540, max: 540}, frameRate: {ideal: 15, max: 15} },
         audio: wantAudio ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : false
@@ -1008,6 +1050,7 @@
       $('#btn-share-confirm').classList.remove('hidden');
       $('#btn-share-confirm').disabled = false;
       renderPreviewMeta();
+      syncRelayActivity();
     } catch (err) {
       if (ticket !== picking) return;
       const name = err && err.name;
@@ -1041,6 +1084,7 @@
     $('#btn-pick-again').classList.add('hidden');
     $('#btn-share-confirm').classList.add('hidden');
     showShareModalError(t('共享源已关闭，请重新选择。'));
+    syncRelayActivity();
   }
 
   async function applyVideoConstraints(track, p) {
@@ -1983,6 +2027,13 @@
     }
   }
 
+  // Direct P2P is a separate, explicitly confirmed action. It never falls back to or from configured relay.
+  function askP2PWatch(target) {
+    if (!target) return;
+    pendingP2PWatch = target;
+    $('#modal-p2p').classList.remove('hidden');
+    syncRelayActivity();
+  }
   function startWatch(target) {
     const w = state.watch;
     const conn = activeConn();
@@ -2022,6 +2073,7 @@
     showView('player');
     sendWatchRequest();
     renderPlayer();
+    syncRelayActivity();
   }
 
   // 一轮恢复可能先后排队发送请求和 OFFER。原生层每条消息最长保留 15 秒。
@@ -2764,9 +2816,10 @@
   function showIncomingModal() {
     const modal = $('#modal-incoming');
     const req = state.incoming[0];
-    if (!req) { modal.classList.add('hidden'); return; }
+    if (!req) { modal.classList.add('hidden'); syncRelayActivity(); return; }
     $('#incoming-text').textContent = `${req.fromName || req.fromUid || '未知用户'} 请求观看你的屏幕共享（剩余 ${state.incoming.length} 个请求）。`;
     modal.classList.remove('hidden');
+    syncRelayActivity();
   }
 
   // ============================================================
@@ -3029,7 +3082,17 @@
     $('#watch-badge').classList.toggle('hidden', !watching);
   }
 
+  function syncVersionLabels() {
+    const v = state.appInfo && state.appInfo.version ? String(state.appInfo.version) : '';
+    if (!v) return;
+    const bv = document.getElementById('brand-ver');
+    if (bv) bv.textContent = 'V' + v;
+    const an = document.getElementById('about-name');
+    if (an) an.textContent = 'TS3 ScreenShare V' + v;
+  }
+
   function renderAll() {
+    syncVersionLabels();
     renderTop();
     syncMonitor();
     updateTicker();
@@ -3040,6 +3103,8 @@
     if (state.view === 'quality') renderQualityPresets();
     if (state.view === 'diag') renderDiag();
     if (state.view === 'about') renderAbout();
+    renderRelayStatus();
+    syncRelayActivity();
   }
 
   function shareRowHtml(share, opts = {}) {
@@ -3204,7 +3269,7 @@
         <div class="kv-list">
           <div class="kv-k">${esc(t('共享源'))}</div><div class="kv-v">${esc(sh.sourceLabel || sh.title || '—')}</div>
           <div class="kv-k">${esc(t('当前 TS3 频道'))}</div><div class="kv-v">${esc(activeConn() ? `${activeConn().serverName || ''} / ${activeConn().channelName || ''}` : '—')}</div>
-          <div class="kv-k">${esc(t('信令方式'))}</div><div class="kv-v">${esc(t('TS3 插件消息（仅 P2P + 免费公共 STUN）'))}</div>
+          <div class="kv-k">${esc(t('信令方式'))}</div><div class="kv-v">${esc(t('TS3 插件消息；直连 P2P/公共 STUN 或用户配置的可信服务器转发（二者不自动回退）'))}</div>
           <div class="kv-k">${esc(t('共享状态提示'))}</div><div class="kv-v">${paused ? esc(t('已暂停：远端不会收到实时桌面内容')) : esc(t('共享中：仅向已允许的同频道成员发送画面'))}</div>
           <div class="kv-k">${esc(t('目标参数'))}</div><div class="kv-v" id="share-target-params">${esc(`${p.width}×${p.height} @ ${p.fps} FPS / ${p.maxKbps} Kbps`)}（${esc(t('目标'))}）</div>
         </div>
@@ -3329,7 +3394,15 @@
     $('#q-height').value = cu.height || 720;
     $('#q-fps').value = cu.fps || 30;
     $('#q-kbps').value = cu.maxKbps || 2500;
-    $('#q-audio').checked = !!state.config.shareAudio;
+    const audioSupported = state.appInfo.audioSupported !== false;
+    const audioCard = $('#quality-audio-card');
+    if (audioCard) audioCard.classList.toggle('hidden', !audioSupported);
+    if (!audioSupported) {
+      $('#q-audio').checked = false;
+      $('#q-audio').disabled = true;
+    } else {
+      $('#q-audio').checked = !!state.config.shareAudio;
+    }
     $('#q-locale').value = state.config.locale || 'zh-CN';
     const cc = $('#quality-custom-card');
     if (cc) cc.style.opacity = state.ui.qualityPreset === 'custom' ? '1' : '0.65';
@@ -3347,7 +3420,8 @@
       if (custom.width % 2) custom.width -= 1;
       if (custom.height % 2) custom.height -= 1;
     }
-    return { quality: preset, custom, shareAudio: $('#q-audio').checked };
+    const audioSupported = state.appInfo.audioSupported !== false;
+    return { quality: preset, custom, shareAudio: audioSupported && $('#q-audio').checked };
   }
 
   function fillNetworkForm() {
@@ -3423,7 +3497,7 @@
     }
     return {
       connectTimeoutSec: clampNum($('#n-timeout').value, 12, 5, 60),
-      maxViewers: clampNum($('#n-maxviewers').value, 3, 1, 16),
+      maxViewers: clampNum($('#n-maxviewers').value, 3, 1, 4),
       stunServers: valid
     };
   }
@@ -3457,10 +3531,13 @@
     const pool = state.net.pool; const health = state.net.health;
     lines.push('TS3 ScreenShare V' + (state.appInfo.version || '1.2.5') + ' 诊断报告（已脱敏）');
     lines.push('生成时间: ' + new Date().toISOString());
-    lines.push('平台: Windows x64 / WebView2 ' + (state.appInfo.webView2Version || '未知') + ' / .NET ' + (state.appInfo.dotnetVersion || '未知'));
+    const ai = state.appInfo;
+    const runtimeVer = ai.runtimeVersion || ai.webView2Version || '未知';
+    lines.push('平台: ' + (ai.platform || 'Windows x64') + ' / ' + (ai.runtimeName || 'WebView2') + ' ' + runtimeVer + (ai.dotnetVersion ? ' / .NET ' + ai.dotnetVersion : ''));
     lines.push('TS3 插件通道: ' + (state.pipeConnected ? '已连接' : '未连接'));
     lines.push('TS3 连接: ' + (conn ? `已连接（sch=${conn.sch}，频道成员 ${conn.members ? conn.members.length : 0} 人；服务器/频道名称与昵称不写入报告）` : '未连接'));
-    lines.push('信令方式: TS3 插件消息（固定；仅 P2P，不使用 TURN / 独立信令服务器）');
+    lines.push('信令方式: TS3 插件消息（仅走 TS3；不使用 TURN 或自建信令服务器）');
+    lines.push('媒体路线: 直连 P2P 使用公共 STUN、无 TURN；服务器转发为可选，仅在保存可信站点后显式使用，失败不自动回退');
     lines.push('Trickle ICE: ' + (state.watch.target
       ? (state.watch.trickle ? '已启用（新协议 proto=3，SDP 立即交换 + 候选增量批量）' : '仅旧版整 SDP 兼容（proto=2）')
       : (state.share.phase !== 'idle' ? (Array.from(state.share.viewers.values()).some((e) => e.trickle) ? '已启用（观看者 proto=3）' : '尚无新协议观看者（旧版兼容）') : '—')));
@@ -3511,27 +3588,36 @@
       const rows = [
         ['应用名称', 'TS3 ScreenShare'],
         ['应用版本', state.appInfo.version || '1.2.5'],
-        ['插件版本 / API', '1.2.5 / 26'],
-        ['目标平台', 'Windows 10 / 11 x64'],
+        ['插件版本 / API', (state.appInfo.pluginVersion || state.appInfo.version || '1.2.5') + ' / 26'],
+        ['目标平台', state.appInfo.platform || 'Windows 10 / 11 x64'],
         ['界面语言', state.locale === 'en-US' ? 'English (预览)' : '简体中文'],
-        ['WebView2 Runtime', state.appInfo.webView2Version || '未知'],
-        ['.NET 运行时', state.appInfo.dotnetVersion || '未知'],
+        [state.appInfo.runtimeName || 'WebView2 Runtime', state.appInfo.runtimeVersion || state.appInfo.webView2Version || '未知'],
+        ...(state.appInfo.dotnetVersion ? [['.NET 运行时', state.appInfo.dotnetVersion]] : []),
         ['控制协议', 'TSS1 / 协议版本 3（TS3 插件消息信令 + Trickle ICE；兼容 proto=2 旧版）'],
-        ['信令模式', 'TS3 插件消息（固定；仅 P2P，不访问独立信令服务器）'],
-        ['媒体传输', 'WebRTC P2P（DTLS-SRTP；仅免费公共 STUN，无 TURN / 中继）']
+        ['信令模式', 'TS3 插件消息（仅走 TS3；不访问 TURN / 独立信令服务）'],
+        ['服务器转发设置', (relayUrl && !relayUiError) ? '已配置可信 HTTPS 站点（内容已脱敏；仅显式选择时使用）' : '未配置（服务器转发关闭）'],
+        ['媒体传输', '直连：WebRTC P2P（DTLS-SRTP，免费公共 STUN，无 TURN）；服务器转发：仅使用用户配置的可信自建页面与 LiveKit SFU（可选）']
       ];
       info.innerHTML = rows.map((r) => `<div class="kv-k">${esc(r[0])}</div><div class="kv-v">${esc(r[1])}</div>`).join('');
     }
     const lic = $('#about-licenses');
     if (lic) {
-      lic.innerHTML = [
+      const isWindows = !state.appInfo.platform || /Windows/i.test(state.appInfo.platform);
+      lic.innerHTML = (isWindows ? [
         'Microsoft Edge WebView2 Runtime / WebView2 SDK —— 系统运行时与微软许可（用于本地界面与 WebRTC）',
         '.NET 8 / Windows Forms —— MIT License',
         'TeamSpeak 3 Client Plugin SDK —— 由 TeamSpeak Systems GmbH 发布（仅编译期使用头文件，不修改其代码）',
         'MinGW-w64 / GCC —— 插件 DLL 编译工具链（GPL 例外条款，运行时仅依赖 Windows 系统 DLL）',
-        '公共 STUN：仅使用公开免费 STUN 节点，不需要账号/端口映射；不使用 TURN 中继，不捆绑任何中转服务。',
+        '直连 P2P：仅使用公开免费 STUN 节点，不使用 TURN；P2P 可能暴露对端网络地址。软件不内建公共转发；服务器转发是可选功能，仅在用户保存可信 HTTPS 站点后显式使用，视频经由该自建站点，转发方可接触视频。',
         '本程序未使用任何付费商业音视频 SDK，未捆绑广告或遥测组件。'
-      ].map((s) => `<li>${esc(s)}</li>`).join('');
+      ] : [
+        'Electron / Chromium —— MIT License / BSD 风格许可（用于 Linux 本地界面与 WebRTC）',
+        'GCC —— 插件 .so 编译工具链',
+        'TeamSpeak 3 Client Plugin SDK —— 由 TeamSpeak Systems GmbH 发布（仅编译期使用头文件，不修改其代码）',
+        '直连 P2P：仅使用公开免费 STUN 节点，不使用 TURN；P2P 可能暴露对端网络地址。软件不内建公共转发；服务器转发是可选功能，仅在用户保存可信 HTTPS 站点后显式使用，视频经由该自建站点，转发方可接触视频。',
+        'Linux 首版仅支持画面共享，暂不采集系统声音；TS3 原有语音聊天保持不变。',
+        '本程序未使用任何付费商业音视频 SDK，未捆绑广告或遥测组件。'
+      ]).map((s) => `<li>${esc(s)}</li>`).join('');
     }
     const paths = $('#about-paths');
     if (paths) {
@@ -3539,8 +3625,8 @@
         ['应用数据目录', state.appInfo.appDataDir || '—'],
         ['缓存/临时目录', state.appInfo.localDataDir || '—'],
         ['日志目录', state.appInfo.logDir || '—'],
-        ['配置', 'TS3ScreenShare/config.json（仅保留个人画质/观看/自定义 STUN 设置）'],
-        ['TS3 插件消息', '同频道发现/授权/信令分片（经 TS3 服务器定向转发；媒体不经过 TS3，仅 P2P）']
+        ['配置', 'TS3ScreenShare/config.json（个人画质/观看/自定义 STUN 设置及可信转发地址；转发地址默认留空）'],
+        ['TS3 插件消息', '同频道发现/授权/信令分片（经 TS3 服务器定向传输；媒体不经 TS3，直连 P2P 或可选自建转发）']
       ];
       paths.innerHTML = rows.map((r) => `<div class="kv-k">${esc(r[0])}</div><div class="kv-v mono">${esc(r[1])}</div>`).join('');
     }
@@ -3555,7 +3641,7 @@
     const kv = (k, v) => `<div class="kv-k">${esc(k)}</div><div class="kv-v">${esc(v)}</div>`;
     const signalState = w.target
       ? `TS3 插件消息 · ${w.trickle ? 'Trickle ICE（新协议）' : '旧版整 SDP 兼容（proto=2）'} · ${w.phase}`
-      : (sh.phase !== 'idle' ? `TS3 插件消息 · 观看者 ${approvedCount(sh)}：${Array.from(sh.viewers.values()).map((e) => e.trickle ? 'Trickle' : '旧版整 SDP').join('、') || '等待观看者'}` : 'TS3 插件消息（固定）');
+      : (sh.phase !== 'idle' ? `TS3 插件消息 · 观看者 ${approvedCount(sh)}：${Array.from(sh.viewers.values()).map((e) => e.trickle ? 'Trickle' : '旧版整 SDP').join('、') || '等待观看者'}` : 'TS3 插件消息（未共享）');
     const st = $('#diag-state');
     if (st) {
       const rows = [
@@ -3565,9 +3651,9 @@
         ['我的昵称', conn ? conn.selfName : '—'],
         ['频道成员数', conn ? String(conn.members ? conn.members.length : 0) : '0'],
         ['TS3 进程 PID', String(state.appInfo.ts3Pid || '—')],
-        ['WebView2 Runtime', state.appInfo.webView2Version || '未知'],
-        ['.NET 运行时', state.appInfo.dotnetVersion || '未知'],
-        ['信令方式', 'TS3 插件消息（固定；仅 P2P 自动，无 TURN / 独立信令服务器）'],
+        [state.appInfo.runtimeName || 'WebView2 Runtime', state.appInfo.runtimeVersion || state.appInfo.webView2Version || '未知'],
+        ...(state.appInfo.dotnetVersion ? [['.NET 运行时', state.appInfo.dotnetVersion]] : []),
+        ['信令方式', 'TS3 插件消息（仅走 TS3；无 TURN / 独立信令服务器）'],
         ['信令状态', signalState],
         ['STUN 自动', `${healthyCount}/${pool.length} 个节点当前可用（自动池 + 自定义）` + (state.net.detecting ? ' · 检测中…' : '')],
         ['IPv6', '自动（host / srflx 双栈收集，保持系统默认，不改网卡/路由/防火墙）'],
@@ -3612,7 +3698,7 @@
     if (nr) {
       nr.textContent = state.net.detecting ? '正在检测 STUN…'
         : (state.net.lastResult ? `可用 ${state.net.lastResult.healthy}/${state.net.lastResult.total}（${new Date(state.net.lastResult.at).toLocaleTimeString()}）`
-          : '尚未检测（开始共享/观看时按需检测；不访问 TURN / 独立信令）');
+          : '尚未检测（直连开始共享/手动测试时按需检测；不访问 TURN / 独立信令或配置的转发站点）');
     }
     renderPlayerStats();
     const rep = $('#diag-report');
@@ -3666,19 +3752,30 @@
     $('#cast-yes').onclick=()=>decideCast(true);
     $('#cast-no').onclick=()=>decideCast(false);
     const saveRelay = url => {
-      if (hostChannel || viewing || pendingCast || hosting) return toast('请先结束投屏、观看或待处理的申请。','info');
+      if (relayBusy()) { syncRelayActivity(); return toast('请先结束投屏、观看或待处理的申请。','info'); }
+      syncRelayActivity();
+      // Keep the old address and clear relayUiError only after the host confirms the atomic save.
       post({type:'save_relay',url});
     };
     $('#relay-save').onclick=()=>saveRelay($('#relay-url').value.trim());
     $('#relay-clear').onclick=()=>saveRelay('');
     $('#btn-home-relay').onclick = () => {
+      if (relayBusy()) { syncRelayActivity(); return toast('请先结束当前投屏、观看或待处理的申请。', 'info'); }
       if (!requireRelay()) return;
       const conn=activeConn();
       if (!viewing && !hostChannel && conn) {
         pendingCast=null;
         hostChannel=channelOf(conn);
       }
-      post({ type:'open_relay' });
+      post({ type:'open_relay' }); syncRelayActivity();
+    };
+    $('#btn-p2p-cancel').onclick = $('#btn-p2p-close').onclick = () => {
+      pendingP2PWatch = null; $('#modal-p2p').classList.add('hidden'); syncRelayActivity();
+    };
+    $('#btn-p2p-continue').onclick = () => {
+      const target = pendingP2PWatch; pendingP2PWatch = null;
+      $('#modal-p2p').classList.add('hidden'); syncRelayActivity();
+      if (target) startWatch(target);
     };
     $('#btn-home-start').onclick = () => openShareFlow(false);
     $('#btn-home-members').onclick = () => showView('members');
@@ -3791,7 +3888,7 @@
           clientName: el.dataset.name || '', clientId: Number(el.dataset.clientid || 0),
           channelId: Number(el.dataset.channelid || 0)
         };
-        startWatch(target);
+        askP2PWatch(target);
       } else if (act === 'accept-incoming') {
         const req = state.incoming.find((r) => r.reqId === el.dataset.reqid && r.peer === el.dataset.peer);
         if (req) decideMedia(req, true);
@@ -3869,7 +3966,7 @@
   function init() {
     logPage('viewport ' + window.innerWidth + 'x' + window.innerHeight + ' dpr=' + window.devicePixelRatio);
     bindEvents();
-    window.chrome.webview.addEventListener('message', (ev) => {
+    hostWebview.addEventListener('message', (ev) => {
       let data = ev.data;
       if (typeof data === 'string') { try { data = JSON.parse(data); } catch (e) { return; } }
       handleHostMessage(data);

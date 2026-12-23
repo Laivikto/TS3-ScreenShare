@@ -1,0 +1,203 @@
+#!/bin/sh
+# Install / upgrade / repair the TS3 ScreenShare plugin for the current user.
+set -eu
+
+GUI=0
+for arg in "$@"; do
+  case "$arg" in
+    --gui) GUI=1 ;;
+    --help|-h) printf '%s\n' '用法: ts3-screenshare-install-plugin [--gui]'; exit 0 ;;
+    *) printf '未知参数：%s\n' "$arg" >&2; exit 2 ;;
+  esac
+done
+
+say() {
+  msg="$(printf '%b' "$*")"
+  if [ "$GUI" = 1 ] && command -v kdialog >/dev/null 2>&1; then
+    kdialog --title "TS3 ScreenShare" --msgbox "$msg" 2>/dev/null || printf '%s\n' "$msg"
+  elif [ "$GUI" = 1 ] && command -v zenity >/dev/null 2>&1; then
+    zenity --info --title="TS3 ScreenShare" --width=560 --text="$msg" 2>/dev/null || printf '%s\n' "$msg"
+  elif [ "$GUI" = 1 ] && command -v xmessage >/dev/null 2>&1; then
+    xmessage -center -title "TS3 ScreenShare" -buttons "确定:0" "$msg" 2>/dev/null || printf '%s\n' "$msg"
+  else
+    printf '%s\n' "$msg"
+  fi
+}
+fail() {
+  msg="$(printf '错误：%b\n\n' "$*")非交互替代：请由普通用户在桌面会话中通过应用菜单运行 ts3-screenshare-install-plugin --gui，或在终端运行 ts3-screenshare-install-plugin。"
+  if [ "${ROLLBACK_OK:-1}" = 0 ]; then
+    msg="$msg\n\n自动回滚未通过验证：${ROLLBACK_FAILED:-部分文件未能恢复}。\n已保留最后有效备份，请勿删除：${BACKUP:-（未创建）}\n手动恢复：先完全退出 TeamSpeak 3，再将备份中的 libTS3ScreenShare_linux64.so 及 icons/cast.png、icons/live.png 复制回 $DEST_DIR，并确认文件存在且可读。"
+  fi
+  if [ "$GUI" = 1 ] && command -v kdialog >/dev/null 2>&1; then
+    kdialog --title "TS3 ScreenShare" --error "$msg" 2>/dev/null || printf '%s\n' "$msg" >&2
+  elif [ "$GUI" = 1 ] && command -v zenity >/dev/null 2>&1; then
+    zenity --error --title="TS3 ScreenShare" --width=560 --text="$msg" 2>/dev/null || printf '%s\n' "$msg" >&2
+  elif [ "$GUI" = 1 ] && command -v xmessage >/dev/null 2>&1; then
+    xmessage -center -title "TS3 ScreenShare" -buttons "确定:0" "$msg" 2>/dev/null || printf '%s\n' "$msg" >&2
+  else
+    printf '%s\n' "$msg" >&2
+  fi
+  exit 1
+}
+
+if [ "$(id -u)" -eq 0 ]; then
+  GUI=0
+  fail "请不要使用 root 或 sudo 运行本脚本。插件必须安装到实际运行 TeamSpeak 3 的普通用户目录（当前为 /root 不是用户主目录）。请切换到你的桌面用户后重新运行。"
+fi
+
+if [ "$GUI" = 1 ] && ! command -v kdialog >/dev/null 2>&1 && ! command -v zenity >/dev/null 2>&1 && ! command -v xmessage >/dev/null 2>&1; then
+  printf '错误：未找到图形对话框工具（kdialog、zenity 或 xmessage）。\n请在终端运行 ts3-screenshare-install-plugin，或由管理员安装 zenity / kdialog 后重试。\n未修改任何文件。\n' >&2
+  exit 1
+fi
+
+SRC="/opt/TS3ScreenShare/plugins/libTS3ScreenShare_linux64.so"
+ICON_SRC="/opt/TS3ScreenShare/icons"
+DEST_DIR="${TS3_PLUGINS_DIR:-$HOME/.ts3client/plugins}"
+DEST="$DEST_DIR/libTS3ScreenShare_linux64.so"
+ICON_DEST="$DEST_DIR/TS3ScreenShare_linux64"
+BACKUP_ROOT="$HOME/.ts3client/TS3ScreenShare-backups"
+
+[ -f "$SRC" ] || fail "找不到系统插件文件：$SRC。请先从已下载的 ts3-screenshare .deb 安装包重新安装软件包（sudo apt install --reinstall ./ts3-screenshare_<当前版本>_amd64.deb），然后重试。"
+[ -f "$ICON_SRC/cast.png" ] && [ -f "$ICON_SRC/live.png" ] || fail "系统图标文件缺失：$ICON_SRC。请先重新安装 ts3-screenshare 软件包。"
+
+# 只按进程名识别当前用户的 TS3，避免把包含本脚本自身命令行的 grep/awk 当成 TS3。
+if ps -u "$(id -u)" -o pid=,comm= 2>/dev/null | awk '{ if ($2 ~ /^ts3client/) found=1 } END { exit !found }'; then
+  fail "检测到当前用户正在运行 TeamSpeak 3 客户端。请先完全退出 TeamSpeak 3（包括系统托盘中的进程）后再安装或升级插件，以免替换正在加载的共享库。"
+fi
+
+umask 022
+
+# 先记录安装前状态，再创建目录，否则回滚时无法判断图标目录是否为本次新建。
+HAD_OLD_SO=0
+HAD_OLD_CAST=0
+HAD_OLD_LIVE=0
+HAD_ICON_DIR=0
+[ -d "$ICON_DEST" ] && HAD_ICON_DIR=1
+[ -f "$DEST" ] && HAD_OLD_SO=1
+[ -f "$ICON_DEST/cast.png" ] && HAD_OLD_CAST=1
+[ -f "$ICON_DEST/live.png" ] && HAD_OLD_LIVE=1
+
+mkdir -p "$DEST_DIR" || fail "无法创建插件目录 $DEST_DIR"
+if [ "$HAD_ICON_DIR" = 0 ]; then
+  mkdir "$ICON_DEST" || fail "无法创建图标目录 $ICON_DEST"
+fi
+
+STAMP="$(date +%Y%m%d-%H%M%S)-$$"
+BACKUP="$BACKUP_ROOT/plugin-$STAMP"
+BACKUP_CREATED=0
+SUCCESS=0
+
+TMP_SO=""
+TMP_CAST=""
+TMP_LIVE=""
+ROLLBACK_OK=1
+ROLLBACK_FAILED=""
+rollback_note() {
+  ROLLBACK_OK=0
+  if [ -n "$ROLLBACK_FAILED" ]; then ROLLBACK_FAILED="$ROLLBACK_FAILED；$1"; else ROLLBACK_FAILED="$1"; fi
+}
+cleanup() {
+  if [ -n "$TMP_SO" ]; then rm -f "$TMP_SO"; fi
+  if [ -n "$TMP_CAST" ]; then rm -f "$TMP_CAST"; fi
+  if [ -n "$TMP_LIVE" ]; then rm -f "$TMP_LIVE"; fi
+  # Discard only this run's backup after a verified rollback. On rollback failure keep it as recovery material.
+  if [ "$BACKUP_CREATED" = 1 ] && [ "$SUCCESS" = 0 ] && [ "$ROLLBACK_OK" = 1 ] && [ -n "$BACKUP" ]; then
+    rm -rf -- "$BACKUP"
+  fi
+}
+# Restore the exact pre-install files and verify the result; never report a rollback without checking it.
+rollback() {
+  ROLLBACK_OK=1
+  ROLLBACK_FAILED=""
+  # Remove our unpublished temporary files before checking whether a newly created icon directory is empty.
+  if [ -n "$TMP_SO" ]; then rm -f "$TMP_SO"; TMP_SO=""; fi
+  if [ -n "$TMP_CAST" ]; then rm -f "$TMP_CAST"; TMP_CAST=""; fi
+  if [ -n "$TMP_LIVE" ]; then rm -f "$TMP_LIVE"; TMP_LIVE=""; fi
+  if [ "$HAD_OLD_SO" = 1 ]; then
+    if [ -f "$BACKUP/libTS3ScreenShare_linux64.so" ] && cp -p "$BACKUP/libTS3ScreenShare_linux64.so" "$DEST" 2>/dev/null && cmp -s "$BACKUP/libTS3ScreenShare_linux64.so" "$DEST"; then :; else rollback_note "旧插件恢复失败"; fi
+  else
+    if rm -f "$DEST" 2>/dev/null && [ ! -e "$DEST" ]; then :; else rollback_note "新插件未能移除"; fi
+  fi
+  if [ "$HAD_OLD_CAST" = 1 ]; then
+    if [ -f "$BACKUP/icons/cast.png" ] && cp -p "$BACKUP/icons/cast.png" "$ICON_DEST/cast.png" 2>/dev/null && cmp -s "$BACKUP/icons/cast.png" "$ICON_DEST/cast.png"; then :; else rollback_note "旧图标 cast.png 恢复失败"; fi
+  else
+    if rm -f "$ICON_DEST/cast.png" 2>/dev/null && [ ! -e "$ICON_DEST/cast.png" ]; then :; else rollback_note "新图标 cast.png 未能移除"; fi
+  fi
+  if [ "$HAD_OLD_LIVE" = 1 ]; then
+    if [ -f "$BACKUP/icons/live.png" ] && cp -p "$BACKUP/icons/live.png" "$ICON_DEST/live.png" 2>/dev/null && cmp -s "$BACKUP/icons/live.png" "$ICON_DEST/live.png"; then :; else rollback_note "旧图标 live.png 恢复失败"; fi
+  else
+    if rm -f "$ICON_DEST/live.png" 2>/dev/null && [ ! -e "$ICON_DEST/live.png" ]; then :; else rollback_note "新图标 live.png 未能移除"; fi
+  fi
+  if [ "$HAD_ICON_DIR" = 0 ]; then
+    rmdir "$ICON_DEST" 2>/dev/null || true
+    if [ -d "$ICON_DEST" ]; then rollback_note "本次创建的图标目录未能移除"; fi
+  fi
+}
+trap cleanup EXIT
+
+if [ "$HAD_OLD_SO" = 1 ] || [ "$HAD_OLD_CAST" = 1 ] || [ "$HAD_OLD_LIVE" = 1 ]; then
+  mkdir -p "$BACKUP_ROOT" || fail "无法创建备份目录 $BACKUP_ROOT"
+  mkdir "$BACKUP" || fail "无法创建本次备份目录 $BACKUP"
+  BACKUP_CREATED=1
+  if [ "$HAD_OLD_SO" = 1 ]; then
+    cp -p "$DEST" "$BACKUP/libTS3ScreenShare_linux64.so" || fail "备份旧插件失败"
+  fi
+  if [ "$HAD_OLD_CAST" = 1 ] || [ "$HAD_OLD_LIVE" = 1 ]; then
+    mkdir -p "$BACKUP/icons" || fail "无法创建图标备份目录"
+    if [ "$HAD_OLD_CAST" = 1 ]; then cp -p "$ICON_DEST/cast.png" "$BACKUP/icons/" || fail "备份旧图标 cast.png 失败"; fi
+    if [ "$HAD_OLD_LIVE" = 1 ]; then cp -p "$ICON_DEST/live.png" "$BACKUP/icons/" || fail "备份旧图标 live.png 失败"; fi
+  fi
+fi
+
+TMP_SO="$(mktemp "$DEST_DIR/.libTS3ScreenShare_linux64.so.XXXXXX")" || fail "无法在插件目录创建临时文件"
+cp "$SRC" "$TMP_SO" || { rollback; fail "复制插件到临时文件失败"; }
+chmod 644 "$TMP_SO" || { rollback; fail "设置插件权限失败"; }
+cmp -s "$SRC" "$TMP_SO" || { rollback; fail "临时插件文件校验失败"; }
+
+TMP_CAST="$(mktemp "$ICON_DEST/.cast.png.XXXXXX")" || { rollback; fail "无法创建图标临时文件"; }
+TMP_LIVE="$(mktemp "$ICON_DEST/.live.png.XXXXXX")" || { rollback; fail "无法创建图标临时文件"; }
+cp "$ICON_SRC/cast.png" "$TMP_CAST" && chmod 644 "$TMP_CAST" && cmp -s "$ICON_SRC/cast.png" "$TMP_CAST" || { rollback; fail "图标 cast.png 校验失败"; }
+cp "$ICON_SRC/live.png" "$TMP_LIVE" && chmod 644 "$TMP_LIVE" && cmp -s "$ICON_SRC/live.png" "$TMP_LIVE" || { rollback; fail "图标 live.png 校验失败"; }
+
+# 图标与插件都先写入同目录临时文件并校验，再原子替换；任一替换失败都恢复安装前状态。
+mv -f "$TMP_CAST" "$ICON_DEST/cast.png" || { rollback; fail "安装 cast.png 失败"; }
+TMP_CAST=""
+mv -f "$TMP_LIVE" "$ICON_DEST/live.png" || { rollback; fail "安装 live.png 失败"; }
+TMP_LIVE=""
+mv -f "$TMP_SO" "$DEST" || { rollback; fail "原子替换插件失败"; }
+TMP_SO=""
+
+SUCCESS=1
+
+# 只轮转本脚本创建的 plugin-<时间>-<pid> 目录；同目录下的无关文件/目录一律不动。
+if [ "$BACKUP_CREATED" = 1 ]; then
+  # POSIX sh (dash) has no "read -d"; backup names are generated by this script and never contain newlines.
+  find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'plugin-*' -printf '%T@ %p\n' 2>/dev/null | sort -rn | while IFS= read -r entry; do
+    old="${entry#* }"
+    base="${old##*/}"
+    if ! expr "$base" : '^plugin-[0-9]\{8\}-[0-9]\{6\}-[0-9]\{1,\}$' >/dev/null; then continue; fi
+    count=${count:-0}
+    count=$((count + 1))
+    if [ "$count" -gt 5 ]; then rm -rf -- "$old"; fi
+  done
+fi
+
+VERDICT="已安装插件"
+if [ "$HAD_OLD_SO" = 1 ]; then
+  if cmp -s "$BACKUP/libTS3ScreenShare_linux64.so" "$SRC" && cmp -s "$BACKUP/icons/cast.png" "$ICON_SRC/cast.png" 2>/dev/null && cmp -s "$BACKUP/icons/live.png" "$ICON_SRC/live.png" 2>/dev/null; then
+    VERDICT="修复安装成功（插件内容已与系统包一致）"
+  elif cmp -s "$BACKUP/libTS3ScreenShare_linux64.so" "$SRC"; then
+    VERDICT="修复安装成功（补齐或修复了插件文件/图标）"
+  else
+    VERDICT="升级安装成功"
+  fi
+elif [ "$HAD_OLD_CAST" = 1 ] || [ "$HAD_OLD_LIVE" = 1 ]; then
+  VERDICT="修复安装成功（补齐插件并修复图标）"
+fi
+
+MSG="$VERDICT：$DEST\n图标目录：$ICON_DEST"
+if [ "$BACKUP_CREATED" = 1 ]; then
+  MSG="$MSG\n旧版本备份：$BACKUP"
+fi
+MSG="$MSG\n\n请启动（或重启）TeamSpeak 3 客户端，在 设置 → 插件 中确认 TS3 ScreenShare 已加载；之后可在 菜单 Plugins → TS3 ScreenShare 使用。"
+say "$MSG"

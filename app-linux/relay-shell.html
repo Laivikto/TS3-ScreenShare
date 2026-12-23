@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>TS3 ScreenShare · 服务器转发</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #101a28; color: #e7f2ff; font: 13px system-ui, "Noto Sans CJK SC", sans-serif; overflow: hidden; }
+  #wrap { display: flex; flex-direction: column; height: 100vh; }
+  #view { flex: 1 1 auto; width: 100%; border: 0; background: #101a28; min-height: 0; }
+  #bar { flex: 0 0 auto; display: flex; gap: 8px; align-items: center; padding: 8px; background: #161a22; border-top: 1px solid #2a3140; }
+  #bar.hidden { display: none; }
+  #address { flex: 1 1 auto; min-width: 0; padding: 5px 8px; border-radius: 6px; border: 1px solid #3a4456; background: #0f1420; color: #e7f2ff; font-size: 13px; }
+  #bar button { padding: 5px 12px; border-radius: 6px; border: 0; background: #2a4f7a; color: #fff; cursor: pointer; font-size: 13px; }
+  #bar button:disabled { opacity: 0.45; cursor: default; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <webview id="view"></webview>
+  <div id="bar" class="hidden">
+    <input id="address" type="text" readonly />
+    <button id="copy" disabled>复制观看地址</button>
+    <button id="home">返回转发页</button>
+  </div>
+</div>
+<script src="relay-shell.js"></script>
+</body>
+</html>

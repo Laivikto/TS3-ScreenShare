@@ -1,5 +1,7 @@
 # TS3 ScreenShare
 
+[Linux candidate · installation and setup](app-linux/README.linux.md)
+
 English · [简体中文](README.zh.md) · [Download for Windows](../../releases/latest)
 
 **Share a desktop or application window in a TeamSpeak 3 channel.** Windows x64 · TS3 Plugin API 26 · v1.2.5

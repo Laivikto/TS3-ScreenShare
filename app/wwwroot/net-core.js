@@ -1,4 +1,4 @@
-/* TS3 ScreenShare V1.2.2 纯逻辑核心（浏览器与 Node 共用，不依赖 DOM / WebRTC）
+/* TS3 ScreenShare V1.2.5 纯逻辑核心（浏览器与 Node 共用，不依赖 DOM / WebRTC）
  * - 公共 STUN 池、节点健康与临时降级/自动恢复
  * - Trickle 候选去重、分类、批量打包
  * - 智能恢复阶段规划（禁止重复同一策略）
@@ -334,7 +334,7 @@
     if (f.pipeOk === false)
       return remake('plugin_pipe_lost', 'TS3 插件通道断开', '辅助程序与 TS3 插件之间的本地通道已断开，无法交换信令。', ['确认 TS3 客户端与辅助程序仍在运行', '重新连接 TS3 后重试']);
     if (f.signalOk === false || f.signalError)
-      return remake('signal_failed', 'TS3 信令交换失败', f.signalError || '信令请求/应答未能在超时内完成（TS3 插件消息交换失败）。', ['确认双方均已升级到 V1.2.2 并处于同一频道', '查看诊断页信令状态与日志']);
+      return remake('signal_failed', 'TS3 信令交换失败', f.signalError || '信令请求/应答未能在超时内完成（TS3 插件消息交换失败）。', ['确认双方均使用 V1.2.5 并处于同一频道', '查看诊断页信令状态与日志']);
     if (f.exchangeError)
       return remake('exchange_error', 'TS3 信令交换异常', f.exchangeError, ['重新连接观看', '复制诊断报告并附上日志']);
     if (f.authRejected)
